@@ -126,8 +126,10 @@ function maybe_run_upgrades(): void {
 		return;
 	}
 
-	if ( version_compare( $done, '2.0.0-rc.7', '<' ) ) {
-		remove_google_sheets_options();
+	// A step that didn't finish leaves the recorded version alone, so it
+	// runs again on the next admin page load.
+	if ( version_compare( $done, '2.0.0-rc.7', '<' ) && ! remove_google_sheets_options() ) {
+		return;
 	}
 
 	update_option( UPGRADE_OPTION, HK_FS_VERSION );
@@ -139,11 +141,23 @@ function maybe_run_upgrades(): void {
  *
  * Covers the singular names the settings screens saved and the plural
  * names 1.4.x also registered.
+ *
+ * @return bool Whether every option is gone afterwards (read back, since
+ *              delete_option() also returns false for an option that was
+ *              never there).
  */
-function remove_google_sheets_options(): void {
+function remove_google_sheets_options(): bool {
+	$missing  = new \stdClass();
+	$all_gone = true;
+
 	foreach ( get_google_sheets_option_names() as $option ) {
 		delete_option( $option );
+		if ( get_option( $option, $missing ) !== $missing ) {
+			$all_gone = false;
+		}
 	}
+
+	return $all_gone;
 }
 
 /**

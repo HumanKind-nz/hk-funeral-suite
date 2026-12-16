@@ -19,6 +19,36 @@ jobs:
         id: get_version
         run: echo "VERSION=${GITHUB_REF#refs/tags/}" >> "$GITHUB_ENV"
 
+      # The plugin header Version and HK_FS_VERSION must match the tag, so a
+      # release never ships with a version the updater would misread.
+      - name: Check the plugin version matches the tag
+        run: bin/check-version.sh "$VERSION"
+
+      # Prerelease tags (with a hyphen, e.g. v2.0.0-rc.1) are prereleases and
+      # never latest. Full releases are NOT marked latest unless the
+      # repository variable HKFS_MAKE_LATEST is set to "true" (Settings >
+      # Secrets and variables > Actions > Variables). Until then GitHub's
+      # "latest" release stays on 1.4.x: 1.4.24 and earlier only read
+      # releases/latest, so they take 1.4.25 first, whose updater reads the
+      # full release list and offers 2.x only to sites that can run it.
+      # 1.4.25+ and 2.x find releases whether or not they are latest.
+      - name: Release type
+        id: kind
+        env:
+          HKFS_MAKE_LATEST: ${{ vars.HKFS_MAKE_LATEST }}
+        run: |
+          if [[ "$VERSION" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            if [ "${HKFS_MAKE_LATEST:-}" = "true" ]; then
+              echo "make_latest=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "make_latest=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
@@ -58,9 +88,8 @@ jobs:
             echo "generate=true" >> "$GITHUB_OUTPUT"
           fi
 
-      # A tag with a hyphen (v2.0.0-rc.1) is published as a prerelease and is
-      # never marked latest. Sites update from releases/latest, so they never
-      # see it. Any other tag is a full release and becomes latest, as before.
+      # See "Release type" above for prerelease and make_latest. The updater
+      # never offers a prerelease.
       - name: Create GitHub release
         uses: softprops/action-gh-release@v3
         with:
@@ -69,5 +98,5 @@ jobs:
           fail_on_unmatched_files: true
           body_path: ${{ steps.notes.outputs.body_path }}
           generate_release_notes: ${{ steps.notes.outputs.generate }}
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}
+          prerelease: ${{ steps.kind.outputs.prerelease }}
+          make_latest: ${{ steps.kind.outputs.make_latest }}

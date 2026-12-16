@@ -32,7 +32,11 @@ Then copy to `wp-content/plugins/` or symlink for local development.
 
 ### Auto-updates
 
-The plugin includes a GitHub updater. When a new release is published, WordPress will show an update notification on the Plugins screen — click **Update Now** to install.
+The plugin includes a GitHub updater. It offers the newest full release (not a prerelease) that this site can run: newer than the installed version, with the plugin zip attached, and with a "Requires PHP" and "Requires at least" this site meets. WordPress then shows the update on the Plugins screen. If a newer release needs more than the site has, the Plugins screen says so instead.
+
+### Releasing
+
+Push a version tag (`v2.0.1`) to build and publish a release. Before tagging, bump the plugin header `Version`, `HK_FS_VERSION` and `package.json`, and check with `bin/check-version.sh v2.0.1`: the release workflow runs the same check and stops on a mismatch. A tag with a hyphen (`v2.0.1-rc.1`) is published as a prerelease, which sites are never offered. Full 2.x releases are not marked as GitHub's "latest" release unless the repository variable `HKFS_MAKE_LATEST` is `true`, so sites on 1.4.24 or earlier, which only read "latest", update to 1.4.x first.
 
 ## What's Included
 
