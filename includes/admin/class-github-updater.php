@@ -2,14 +2,19 @@
 /**
  * GitHub Update Checker
  *
- * Offers the latest GitHub release as a plugin update, but only when this
- * site can run it. Before offering a release it reads that release's own
- * "Requires PHP" and "Requires at least" headers, so a site on PHP 7.4 is
- * never handed 2.x (PHP 8.1, WordPress 6.6).
+ * Offers the newest GitHub release this site can run. It reads the list of
+ * releases (not GitHub's "latest" release, so a 2.x release can be
+ * published without being marked latest), skips drafts and prereleases,
+ * and walks down from the newest release that is newer than the installed
+ * version. A release is offered only if it has the plugin zip the release
+ * workflow uploads and the site meets that release's own "Requires PHP"
+ * and "Requires at least" headers. A new major version must name both;
+ * if they can't be read, it is held back and same-major releases are
+ * still offered.
  *
  * @package    HK_Funeral_Suite
  * @subpackage Updates
- * @version    1.3.0
+ * @version    1.4.0
  */
 
 // Exit if accessed directly
@@ -22,7 +27,8 @@ class HK_Funeral_GitHub_Updater {
     private $plugin;
     private $basename;
     private $active;
-    private $github_response;
+    private $releases_cache;
+    private $header_fetches = 0; // requirement headers read in this request
     private $github_username = "HumanKind-nz";
     private $github_repo = "hk-funeral-suite";
 
@@ -30,10 +36,23 @@ class HK_Funeral_GitHub_Updater {
     private const ICON_SMALL = "https://weave-hk-github.b-cdn.net/humankind/icon-128x128.png";
     private const ICON_LARGE = "https://weave-hk-github.b-cdn.net/humankind/icon-256x256.png";
 
-    // Cache keys and durations
-    private const CACHE_KEY = 'hk_funeral_github_response';
+    /*
+     * Caches. The 2.x updater uses the same keys and the same schema, so a
+     * site moving between 1.4.25+ and 2.x reads the other's cache. A cache
+     * without the current schema number is ignored.
+     */
+    private const CACHE_SCHEMA = 1;
+    private const RELEASES_KEY = 'hk_fs_github_releases';   // the release list, with requirements read so far
+    private const BACKOFF_KEY = 'hk_fs_github_backoff';     // set while GitHub is unavailable
+    private const OFFER_KEY = 'hk_fs_github_offer';         // the last update offered and verified
+    private const LEGACY_CACHE_KEY = 'hk_funeral_github_response'; // 1.4.24 and earlier, and 2.0.0-rc.6 and earlier
     private const CACHE_DURATION = 4; // Hours
-    private const ERROR_CACHE_DURATION = 1; // Hour for error responses
+    private const ERROR_CACHE_DURATION = 1; // Hour for error responses, and while any requirement read failed
+    private const OFFER_MAX_AGE = 604800; // 7 days: how long a verified offer is kept while GitHub is unavailable
+
+    // Releases to read from GitHub (newest first by date) and requirement headers to fetch per check
+    private const RELEASES_PER_PAGE = 20;
+    private const MAX_HEADER_FETCHES = 4;
 
     // Main plugin file name in the repository, read at the release tag for its requirements
     private const MAIN_FILE = 'hk-funeral-suite.php';
@@ -49,6 +68,11 @@ class HK_Funeral_GitHub_Updater {
     public function __construct($file) {
         $this->file = $file;
         $this->basename = plugin_basename($this->file);
+
+        // is_plugin_active() lives in wp-admin/includes/plugin.php, which isn't loaded this early on every request
+        if (!function_exists('is_plugin_active')) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        }
         $this->active = is_plugin_active($this->basename);
 
         // Hook into the update check system
@@ -127,124 +151,158 @@ class HK_Funeral_GitHub_Updater {
     }
 
     /**
-     * Get repository information from GitHub with caching
+     * Log a genuine failure (not routine version checks).
      *
-     * The cached release also carries the requirements read from the main
-     * plugin file at that release's tag (see attach_requirements()).
-     *
-     * @return object|false Repository info or false on failure
+     * @param string $message Message
      */
-    private function get_repository_info() {
-        if (!is_null($this->github_response)) {
-            return $this->github_response;
+    private function log($message) {
+        error_log("HK Funeral GitHub Updater - " . $message);
+    }
+
+    // -- Release list ---------------------------------------------------------
+
+    /**
+     * The release list: cached, or read from GitHub.
+     *
+     * Each release is an array: tag, version, package, published_at, body,
+     * checked (requirements read attempted), known (read succeeded),
+     * requires_php, requires ('' when the release names none).
+     *
+     * @return array|false ['schema', 'fetched_at', 'releases'] or false while GitHub is unavailable
+     */
+    private function get_releases() {
+        if (is_array($this->releases_cache)) {
+            return $this->releases_cache;
         }
 
-        // Check for a cached response
-        $cached = get_transient(self::CACHE_KEY);
-        if (false !== $cached) {
-            // Check if this is an error response (we store errors as an array with status key)
-            if (is_array($cached) && isset($cached['status']) && $cached['status'] === 'error') {
-                return false; // Return false but don't make a new request
-            }
+        $cached = get_transient(self::RELEASES_KEY);
+        if (is_array($cached) && ($cached['schema'] ?? 0) === self::CACHE_SCHEMA && isset($cached['releases']) && is_array($cached['releases'])) {
+            $this->releases_cache = $cached;
+            return $this->releases_cache;
+        }
 
-            if (is_object($cached)) {
-                // A release cached by 1.4.24 or earlier has no requirements yet: read them now
-                if (empty($cached->hk_requirements_checked)) {
-                    $this->attach_requirements($cached);
-                    set_transient(self::CACHE_KEY, $cached, $this->cache_duration($cached));
-                }
-
-                $this->github_response = $cached;
-                return $this->github_response;
-            }
+        if (false !== get_transient(self::BACKOFF_KEY)) {
+            return false; // GitHub failed recently: don't ask again yet
         }
 
         $request_uri = sprintf(
-            "https://api.github.com/repos/%s/%s/releases/latest",
+            "https://api.github.com/repos/%s/%s/releases?per_page=%d",
             $this->github_username,
-            $this->github_repo
+            $this->github_repo,
+            self::RELEASES_PER_PAGE
         );
 
-        $args = [
+        $response = wp_remote_get($request_uri, [
+            'timeout' => 10,
             'headers' => [
                 'User-Agent' => 'WordPress/' . get_bloginfo('version'),
-            ]
+                'Accept' => 'application/vnd.github+json',
+            ],
+        ]);
+
+        $code = is_wp_error($response) ? 0 : (int) wp_remote_retrieve_response_code($response);
+        $list = $code === 200 ? json_decode(wp_remote_retrieve_body($response), true) : null;
+
+        if (!is_array($list)) {
+            $this->log(is_wp_error($response)
+                ? "GitHub API request failed: " . $response->get_error_message()
+                : "GitHub API request failed with response code: " . $code);
+            set_transient(self::BACKOFF_KEY, 1, self::ERROR_CACHE_DURATION * HOUR_IN_SECONDS);
+            return false;
+        }
+
+        $releases = [];
+        foreach ($list as $item) {
+            $release = $this->parse_release($item);
+            if ($release !== null) {
+                $releases[] = $release;
+            }
+        }
+
+        // GitHub lists releases by date, not version: newest version first
+        usort($releases, function ($a, $b) {
+            return version_compare($b['version'], $a['version']);
+        });
+
+        $cache = [
+            'schema' => self::CACHE_SCHEMA,
+            'fetched_at' => time(),
+            'releases' => $releases,
         ];
+        $this->save_releases($cache);
+        delete_transient(self::LEGACY_CACHE_KEY);
 
-        $response = wp_remote_get($request_uri, $args);
-
-        if (is_wp_error($response)) {
-            error_log("GitHub API request failed: " . $response->get_error_message());
-            // Cache error response to prevent constant retries
-            set_transient(self::CACHE_KEY, ['status' => 'error'], self::ERROR_CACHE_DURATION * HOUR_IN_SECONDS);
-            return false;
-        }
-
-        $response_code = wp_remote_retrieve_response_code($response);
-        if ($response_code !== 200) {
-            error_log("GitHub API request failed with response code: " . $response_code);
-            // Cache error response to prevent constant retries
-            set_transient(self::CACHE_KEY, ['status' => 'error'], self::ERROR_CACHE_DURATION * HOUR_IN_SECONDS);
-            return false;
-        }
-
-        $body = json_decode(wp_remote_retrieve_body($response));
-
-        if (!isset($body->tag_name, $body->assets) || empty($body->assets)) {
-            error_log("GitHub API response missing required fields or assets.");
-            // Cache error response to prevent constant retries
-            set_transient(self::CACHE_KEY, ['status' => 'error'], self::ERROR_CACHE_DURATION * HOUR_IN_SECONDS);
-            return false;
-        }
-
-        // Fetch the actual zip file URL
-        $body->zipball_url = $body->assets[0]->browser_download_url ?? '';
-
-        if (empty($body->zipball_url)) {
-            error_log("No valid download URL found for the latest release.");
-            // Cache error response to prevent constant retries
-            set_transient(self::CACHE_KEY, ['status' => 'error'], self::ERROR_CACHE_DURATION * HOUR_IN_SECONDS);
-            return false;
-        }
-
-        // Read what the release needs before anything offers it
-        $this->attach_requirements($body);
-
-        // Cache the successful response (for less time if the requirements could not be read)
-        set_transient(self::CACHE_KEY, $body, $this->cache_duration($body));
-        $this->github_response = $body;
-        return $this->github_response;
+        return $this->releases_cache;
     }
 
     /**
-     * How long to cache a release: the usual 4 hours, or 1 hour when its
-     * requirements could not be read, so they are tried again sooner.
+     * One GitHub release as an offerable release, or null when it can't be
+     * offered: a draft, a prerelease, a tag that isn't a version, or no
+     * plugin zip named for its tag (never "the first asset").
      *
-     * @param object $release Release info
-     * @return int Seconds
+     * @param mixed $item Release from the GitHub API
+     * @return array|null
      */
-    private function cache_duration($release) {
-        $hours = empty($release->hk_requirements_known) ? self::ERROR_CACHE_DURATION : self::CACHE_DURATION;
-        return $hours * HOUR_IN_SECONDS;
+    private function parse_release($item) {
+        if (!is_array($item) || !empty($item['draft']) || !empty($item['prerelease']) || empty($item['tag_name'])) {
+            return null;
+        }
+
+        $tag = (string) $item['tag_name'];
+        $version = $this->normalize_version($tag);
+        if (!preg_match('/^\d+\.\d+(\.\d+)*$/', $version)) {
+            return null;
+        }
+
+        // The release workflow uploads hk-funeral-suite-<tag>.zip
+        $zip_name = 'hk-funeral-suite-' . $tag . '.zip';
+        $package = '';
+        foreach ((array) ($item['assets'] ?? []) as $asset) {
+            if (is_array($asset) && ($asset['name'] ?? '') === $zip_name && !empty($asset['browser_download_url'])) {
+                $package = (string) $asset['browser_download_url'];
+                break;
+            }
+        }
+        if ($package === '') {
+            return null;
+        }
+
+        return [
+            'tag' => $tag,
+            'version' => $version,
+            'package' => $package,
+            'published_at' => (string) ($item['published_at'] ?? ''),
+            'body' => (string) ($item['body'] ?? ''),
+            'checked' => false,
+            'known' => false,
+            'requires_php' => '',
+            'requires' => '',
+        ];
     }
 
     /**
-     * Read the release's requirements and store them on the release object.
+     * Store the release list. It expires 4 hours after it was read from
+     * GitHub, or 1 hour if any requirement read failed, so those are tried
+     * again sooner. Saving again (after reading requirements) doesn't
+     * extend that.
      *
-     * Sets hk_requirements_checked (always), hk_requirements_known (whether
-     * the header was read), hk_requires_php and hk_requires_wp ('' when the
-     * release names no requirement).
-     *
-     * @param object $release Release info with tag_name
+     * @param array $cache Release list cache
      */
-    private function attach_requirements($release) {
-        $requirements = $this->fetch_requirements($release->tag_name ?? '');
+    private function save_releases($cache) {
+        $hours = self::CACHE_DURATION;
+        foreach ($cache['releases'] as $release) {
+            if ($release['checked'] && !$release['known']) {
+                $hours = self::ERROR_CACHE_DURATION;
+                break;
+            }
+        }
 
-        $release->hk_requirements_checked = true;
-        $release->hk_requirements_known = is_array($requirements);
-        $release->hk_requires_php = is_array($requirements) ? $requirements['requires_php'] : '';
-        $release->hk_requires_wp = is_array($requirements) ? $requirements['requires'] : '';
+        $ttl = max(60, (int) $cache['fetched_at'] + $hours * HOUR_IN_SECONDS - time());
+        set_transient(self::RELEASES_KEY, $cache, $ttl);
+        $this->releases_cache = $cache;
     }
+
+    // -- Requirements ---------------------------------------------------------
 
     /**
      * Fetch the main plugin file at a release tag and read its
@@ -254,10 +312,6 @@ class HK_Funeral_GitHub_Updater {
      * @return array|false ['requires_php' => string, 'requires' => string], or false if it could not be read
      */
     private function fetch_requirements($tag) {
-        if ($tag === '') {
-            return false;
-        }
-
         $url = sprintf(
             "https://raw.githubusercontent.com/%s/%s/%s/%s",
             $this->github_username,
@@ -274,7 +328,7 @@ class HK_Funeral_GitHub_Updater {
         ]);
 
         if (is_wp_error($response)) {
-            error_log("HK Funeral GitHub Updater - could not read the requirements of {$tag}: " . $response->get_error_message());
+            $this->log("could not read the requirements of {$tag}: " . $response->get_error_message());
             return false;
         }
 
@@ -283,7 +337,7 @@ class HK_Funeral_GitHub_Updater {
 
         // Only a real plugin header counts; an error page is not "no requirements"
         if ($code !== 200 || strpos($body, 'Plugin Name:') === false) {
-            error_log("HK Funeral GitHub Updater - could not read the requirements of {$tag} (HTTP {$code}).");
+            $this->log("could not read the requirements of {$tag} (HTTP {$code}).");
             return false;
         }
 
@@ -293,8 +347,8 @@ class HK_Funeral_GitHub_Updater {
 
         // A value that isn't a version number can't be compared: treat it as unreadable
         foreach ([$requires_php, $requires_wp] as $value) {
-            if ($value !== '' && !preg_match('/^\d+(\.\d+)*$/', $value)) {
-                error_log("HK Funeral GitHub Updater - unreadable requirement '{$value}' in {$tag}.");
+            if ($value !== '' && !$this->is_version_number($value)) {
+                $this->log("unreadable requirement '{$value}' in {$tag}.");
                 return false;
             }
         }
@@ -303,6 +357,16 @@ class HK_Funeral_GitHub_Updater {
             'requires_php' => $requires_php,
             'requires' => $requires_wp,
         ];
+    }
+
+    /**
+     * Whether a string is a plain version number ("8.1", "6.6.2").
+     *
+     * @param mixed $value Value
+     * @return bool
+     */
+    private function is_version_number($value) {
+        return is_string($value) && preg_match('/^\d+(\.\d+)*$/', $value) === 1;
     }
 
     /**
@@ -330,15 +394,13 @@ class HK_Funeral_GitHub_Updater {
     }
 
     /**
-     * Whether this site's PHP and WordPress meet a release's requirements.
+     * Whether this site's PHP and WordPress meet the given requirements.
      *
-     * @param object $release Release info with requirements attached
+     * @param string $requires_php Required PHP version, '' for none
+     * @param string $requires_wp  Required WordPress version, '' for none
      * @return bool
      */
-    private function site_meets_requirements($release) {
-        $requires_php = $release->hk_requires_php ?? '';
-        $requires_wp = $release->hk_requires_wp ?? '';
-
+    private function site_meets($requires_php, $requires_wp) {
         $php_ok = function_exists('is_php_version_compatible')
             ? is_php_version_compatible($requires_php)
             : ($requires_php === '' || version_compare(PHP_VERSION, $requires_php, '>='));
@@ -351,42 +413,101 @@ class HK_Funeral_GitHub_Updater {
     }
 
     /**
-     * Whether a newer release can be offered to this site.
+     * Whether a release can be offered on its requirements.
      *
-     * With its requirements read: only if the site meets them. Without
-     * them: only within the installed major version, so a new major that
-     * may need more (2.x needs PHP 8.1) is never offered blind.
+     * A new major version needs both requirements named, valid and met.
+     * Within the installed major version, requirements that were read must
+     * be met; if they couldn't be read, the release is still offered.
      *
-     * @param object $release         Release info
+     * @param array  $release         Release, with requirements read
      * @param string $current_version Installed version, normalized
-     * @param string $latest_version  Release version, normalized
      * @return bool
      */
-    private function can_offer($release, $current_version, $latest_version) {
-        if (!empty($release->hk_requirements_known)) {
-            return $this->site_meets_requirements($release);
+    private function release_is_compatible($release, $current_version) {
+        if ($this->major_version($release['version']) > $this->major_version($current_version)) {
+            return $release['known']
+                && $this->is_version_number($release['requires_php'])
+                && $this->is_version_number($release['requires'])
+                && $this->site_meets($release['requires_php'], $release['requires']);
         }
 
-        return $this->major_version($latest_version) <= $this->major_version($current_version);
+        if ($release['known']) {
+            return $this->site_meets($release['requires_php'], $release['requires']);
+        }
+
+        return $release['checked'];
+    }
+
+    /**
+     * The newest release to offer: newer than the installed version and
+     * compatible, walking down from the newest. Reads requirements as it
+     * goes, at most MAX_HEADER_FETCHES per request (WordPress writes the
+     * update list twice in one check); a release not read yet is
+     * skipped this time and read on a later check.
+     *
+     * @param string $current_version Installed version, normalized
+     * @return array|null Release, or null for no update
+     */
+    private function select_release($current_version) {
+        $cache = $this->get_releases();
+        if (!$cache) {
+            return null;
+        }
+
+        $dirty = false;
+        $offer = null;
+
+        foreach ($cache['releases'] as $i => $release) {
+            if (!version_compare($release['version'], $current_version, '>')) {
+                break; // sorted newest first: the rest are older
+            }
+
+            if (!$release['checked']) {
+                if ($this->header_fetches >= self::MAX_HEADER_FETCHES) {
+                    continue;
+                }
+                $this->header_fetches++;
+                $requirements = $this->fetch_requirements($release['tag']);
+                $release['checked'] = true;
+                $release['known'] = is_array($requirements);
+                $release['requires_php'] = is_array($requirements) ? $requirements['requires_php'] : '';
+                $release['requires'] = is_array($requirements) ? $requirements['requires'] : '';
+                $cache['releases'][$i] = $release;
+                $dirty = true;
+            }
+
+            if ($this->release_is_compatible($release, $current_version)) {
+                $offer = $release;
+                break;
+            }
+        }
+
+        if ($dirty) {
+            $this->save_releases($cache);
+        }
+
+        return $offer;
     }
 
     /**
      * Requirement fields for the update transient and the plugin info
      * response. Empty when the release names none or they are unknown.
      *
-     * @param object $release Release info
+     * @param array $release Release
      * @return array
      */
     private function requirement_fields($release) {
         $fields = [];
-        if (!empty($release->hk_requires_php)) {
-            $fields['requires_php'] = $release->hk_requires_php;
+        if (!empty($release['requires_php'])) {
+            $fields['requires_php'] = $release['requires_php'];
         }
-        if (!empty($release->hk_requires_wp)) {
-            $fields['requires'] = $release->hk_requires_wp;
+        if (!empty($release['requires'])) {
+            $fields['requires'] = $release['requires'];
         }
         return $fields;
     }
+
+    // -- WordPress update hooks -----------------------------------------------
 
     /**
      * Check for plugin updates
@@ -395,94 +516,142 @@ class HK_Funeral_GitHub_Updater {
      * @return object Updated transient
      */
     public function check_update($transient) {
-        if (empty($transient->checked)) {
+        if (!is_object($transient) || empty($transient->checked)) {
             return $transient;
         }
 
-        $repository_info = $this->get_repository_info();
-        if (!$repository_info) {
+        $current_version = $this->get_current_version();
+        if ($current_version === '') {
             return $transient;
+        }
+
+        // GitHub unavailable: keep an existing offer only if it is one we verified
+        if (!$this->get_releases()) {
+            return $this->revalidate_offer($transient, $current_version);
         }
 
         // Load plugin data only when needed (URL only; the version comes from HK_FS_VERSION)
         $plugin_data = $this->get_plugin_data();
-
-        $current_version_normalized = $this->get_current_version();
-        if ($current_version_normalized === '') {
-            return $transient;
-        }
-
-        $latest_version = $this->normalize_version($repository_info->tag_name);
-        $is_newer = version_compare($latest_version, $current_version_normalized, ">");
-        $can_offer = $is_newer && $this->can_offer($repository_info, $current_version_normalized, $latest_version);
+        $release = $this->select_release($current_version);
 
         // Debug log to help troubleshoot (opt-in via WEAVE_UPDATER_DEBUG to avoid flooding the error log)
         if (defined('WEAVE_UPDATER_DEBUG') && WEAVE_UPDATER_DEBUG) {
             error_log(sprintf(
-                "HK Funeral GitHub Updater - Current version: %s, Latest version: %s, Requires PHP: %s, Requires WP: %s, Offered: %s",
-                $current_version_normalized,
-                $latest_version,
-                !empty($repository_info->hk_requirements_known) ? $repository_info->hk_requires_php : 'unknown',
-                !empty($repository_info->hk_requirements_known) ? $repository_info->hk_requires_wp : 'unknown',
-                $can_offer ? 'yes' : 'no'
+                "HK Funeral GitHub Updater - Current version: %s, Offered: %s",
+                $current_version,
+                $release ? $release['version'] . ' (requires PHP ' . ($release['requires_php'] ?: '-') . ', WP ' . ($release['requires'] ?: '-') . ')' : 'none'
             ));
         }
 
-        if ($can_offer) {
-            $plugin = array_merge([
-                "url" => $plugin_data["PluginURI"] ?? "",
-                "slug" => dirname($this->basename),
-                "plugin" => $this->basename,
-                "package" => $repository_info->zipball_url,
-                "new_version" => $latest_version,
-                "tested" => get_bloginfo("version"),
-                "icons" => [
-                    "1x" => self::ICON_SMALL,
-                    "2x" => self::ICON_LARGE,
-                ],
-            ], $this->requirement_fields($repository_info));
+        if ($release) {
+            $transient->response[$this->basename] = $this->offer_object($release, $plugin_data);
+            unset($transient->no_update[$this->basename]);
 
-            $transient->response[$this->basename] = (object) $plugin;
-        } elseif ($is_newer) {
-            // A newer release this site can't run: not offered at all. Clear any
-            // entry an earlier check left behind and list the plugin as up to date
-            // on its installed version, with no package to install.
-            if (isset($transient->response[$this->basename])) {
-                unset($transient->response[$this->basename]);
-            }
+            set_transient(self::OFFER_KEY, [
+                'schema' => self::CACHE_SCHEMA,
+                'version' => $release['version'],
+                'package' => $release['package'],
+                'known' => $release['known'],
+                'requires_php' => $release['requires_php'],
+                'requires' => $release['requires'],
+                'verified_at' => time(),
+            ], self::OFFER_MAX_AGE);
 
-            $transient->no_update[$this->basename] = (object) [
-                "slug" => dirname($this->basename),
-                "plugin" => $this->basename,
-                "new_version" => $current_version_normalized,
-                "url" => $plugin_data["PluginURI"] ?? "",
-                "package" => "",
-                "icons" => [
-                    "1x" => self::ICON_SMALL,
-                    "2x" => self::ICON_LARGE,
-                ],
-            ];
-        } else {
-            // Make sure we're not in the response array if the version is the same or older
-            if (isset($transient->response[$this->basename])) {
-                unset($transient->response[$this->basename]);
-            }
+            return $transient;
+        }
 
-            // Add to the no_update list to show as "up to date"
-            if (!isset($transient->no_update[$this->basename])) {
-                $plugin = array_merge([
-                    "slug" => dirname($this->basename),
-                    "plugin" => $this->basename,
-                    "new_version" => $latest_version,
-                    "url" => $plugin_data["PluginURI"] ?? "",
-                    "package" => "",
-                    "icons" => [
-                        "1x" => self::ICON_SMALL,
-                        "2x" => self::ICON_LARGE,
-                    ],
-                ], $this->requirement_fields($repository_info));
-                $transient->no_update[$this->basename] = (object) $plugin;
-            }
+        delete_transient(self::OFFER_KEY);
+        return $this->mark_up_to_date($transient, $current_version, $plugin_data);
+    }
+
+    /**
+     * The update entry for a release.
+     *
+     * @param array      $release     Release (version, package, requires_php, requires)
+     * @param array|null $plugin_data Plugin header data
+     * @return object
+     */
+    private function offer_object($release, $plugin_data) {
+        return (object) array_merge([
+            "url" => $plugin_data["PluginURI"] ?? "",
+            "slug" => dirname($this->basename),
+            "plugin" => $this->basename,
+            "package" => $release['package'],
+            "new_version" => $release['version'],
+            "tested" => get_bloginfo("version"),
+            "icons" => [
+                "1x" => self::ICON_SMALL,
+                "2x" => self::ICON_LARGE,
+            ],
+        ], $this->requirement_fields($release));
+    }
+
+    /**
+     * No update: drop any offer and list the plugin as up to date on its
+     * installed version, with no package to install.
+     *
+     * @param object $transient       Update transient
+     * @param string $current_version Installed version
+     * @param array|null $plugin_data Plugin header data
+     * @return object
+     */
+    private function mark_up_to_date($transient, $current_version, $plugin_data) {
+        unset($transient->response[$this->basename]);
+
+        $transient->no_update[$this->basename] = (object) [
+            "slug" => dirname($this->basename),
+            "plugin" => $this->basename,
+            "new_version" => $current_version,
+            "url" => $plugin_data["PluginURI"] ?? "",
+            "package" => "",
+            "icons" => [
+                "1x" => self::ICON_SMALL,
+                "2x" => self::ICON_LARGE,
+            ],
+        ];
+
+        return $transient;
+    }
+
+    /**
+     * While GitHub is unavailable, offer only what this updater verified:
+     * the last offer it made, if that was in the last 7 days, is still newer
+     * than the installed version, and the site still meets its requirements.
+     * That offer is put back (WordPress rebuilds the update list on a full
+     * check, so it may be missing). Any other offer for this plugin is
+     * removed, so one that can't be shown to be compatible is never left.
+     *
+     * @param object $transient       Update transient
+     * @param string $current_version Installed version
+     * @return object
+     */
+    private function revalidate_offer($transient, $current_version) {
+        $verified = get_transient(self::OFFER_KEY);
+
+        $valid = is_array($verified)
+            && ($verified['schema'] ?? 0) === self::CACHE_SCHEMA
+            && time() - (int) ($verified['verified_at'] ?? 0) < self::OFFER_MAX_AGE
+            && !empty($verified['version'])
+            && !empty($verified['package'])
+            && version_compare((string) $verified['version'], $current_version, '>');
+
+        $release = $valid ? [
+            'version' => (string) $verified['version'],
+            'package' => (string) $verified['package'],
+            'checked' => true,
+            'known' => !empty($verified['known']),
+            'requires_php' => (string) ($verified['requires_php'] ?? ''),
+            'requires' => (string) ($verified['requires'] ?? ''),
+        ] : null;
+
+        if ($release && $this->release_is_compatible($release, $current_version)) {
+            $transient->response[$this->basename] = $this->offer_object($release, $this->get_plugin_data());
+            unset($transient->no_update[$this->basename]);
+            return $transient;
+        }
+
+        if (isset($transient->response[$this->basename])) {
+            return $this->mark_up_to_date($transient, $current_version, $this->get_plugin_data());
         }
 
         return $transient;
@@ -490,6 +659,11 @@ class HK_Funeral_GitHub_Updater {
 
     /**
      * Provide plugin information in the update UI
+     *
+     * Describes the release on offer. When none is, it describes the
+     * installed version, so WordPress shows "Latest version installed"
+     * rather than an update button for a release this site can't run (the
+     * Plugins screen note says why).
      *
      * @param object|false $res Result object or false
      * @param string $action Action name
@@ -501,35 +675,61 @@ class HK_Funeral_GitHub_Updater {
             return $res;
         }
 
-        // Load plugin data only when needed
-        $plugin_data = $this->get_plugin_data();
-
-        $repository_info = $this->get_repository_info();
-        if (!$repository_info) {
+        $current_version = $this->get_current_version();
+        $cache = $this->get_releases();
+        if (!$cache || $current_version === '') {
             return $res;
         }
+
+        $release = null;
+        $offer = get_transient(self::OFFER_KEY);
+        foreach ($cache['releases'] as $candidate) {
+            if (is_array($offer) && $candidate['version'] === ($offer['version'] ?? null)) {
+                $release = $candidate;
+                break;
+            }
+        }
+        if (!$release) {
+            $release = [
+                'version' => $current_version,
+                'package' => '',
+                'published_at' => '',
+                'body' => '',
+                'requires_php' => '',
+                'requires' => '',
+            ];
+            foreach ($cache['releases'] as $candidate) {
+                if ($candidate['version'] === $current_version) {
+                    $release = $candidate;
+                    break;
+                }
+            }
+        }
+
+        // Load plugin data only when needed
+        $plugin_data = $this->get_plugin_data();
 
         $info = new \stdClass();
 
         $info->name = $plugin_data["Name"] ?? "";
         $info->slug = dirname($this->basename);
-        $info->version = $this->normalize_version($repository_info->tag_name);
+        $info->version = $release['version'];
         $info->author = $plugin_data["Author"] ?? "";
         $info->author_profile = $plugin_data["AuthorURI"] ?? "";
         $info->tested = get_bloginfo("version");
-        foreach ($this->requirement_fields($repository_info) as $key => $value) {
+        foreach ($this->requirement_fields($release) as $key => $value) {
             $info->$key = $value;
         }
-        $info->last_updated = $repository_info->published_at ?? "";
+        $info->last_updated = $release['published_at'];
         $info->sections = [
             "description" => $plugin_data["Description"] ?? "",
-            "changelog" => $repository_info->body ?? "",
+            "changelog" => $release['body'],
         ];
         $info->icons = [
             "1x" => self::ICON_SMALL,
             "2x" => self::ICON_LARGE,
         ];
-        $info->download_link = $repository_info->zipball_url;
+        $info->download_link = $release['package'];
 
         return $info;
     }
@@ -537,9 +737,9 @@ class HK_Funeral_GitHub_Updater {
     /**
      * On the Plugins screen, say quietly why a newer release isn't offered.
      *
-     * Reads the cached release only: no request to GitHub while the screen
-     * renders. Shown only when the requirements were read and this site
-     * falls short of them.
+     * Reads the cached release list only: no request to GitHub while the
+     * screen renders. Shown for the newest newer release whose requirements
+     * were read and that this site falls short of.
      */
     public function requirements_notice() {
         if (!function_exists('get_current_screen') || !current_user_can('update_plugins')) {
@@ -551,32 +751,37 @@ class HK_Funeral_GitHub_Updater {
             return;
         }
 
-        $release = get_transient(self::CACHE_KEY);
-        if (!is_object($release) || empty($release->tag_name) || empty($release->hk_requirements_known)) {
-            return;
-        }
-
+        $cache = get_transient(self::RELEASES_KEY);
         $current_version = $this->get_current_version();
-        $latest_version = $this->normalize_version($release->tag_name);
-        if ($current_version === '' || !version_compare($latest_version, $current_version, '>')) {
+        if (!is_array($cache) || ($cache['schema'] ?? 0) !== self::CACHE_SCHEMA || empty($cache['releases']) || $current_version === '') {
             return;
         }
 
-        if ($this->site_meets_requirements($release)) {
+        $blocked = null;
+        foreach ($cache['releases'] as $release) {
+            if (!version_compare($release['version'], $current_version, '>') || $this->release_is_compatible($release, $current_version)) {
+                break; // older, or a newer one that is offered: nothing to explain
+            }
+            if ($release['known'] && ($release['requires_php'] !== '' || $release['requires'] !== '') && !$this->site_meets($release['requires_php'], $release['requires'])) {
+                $blocked = $release;
+                break;
+            }
+        }
+        if (!$blocked) {
             return;
         }
 
         $needs = [];
         $has = [];
-        if (!empty($release->hk_requires_php)) {
+        if ($blocked['requires_php'] !== '') {
             /* translators: %s: PHP version */
-            $needs[] = sprintf(__('PHP %s', 'hk-funeral-cpt'), $release->hk_requires_php);
+            $needs[] = sprintf(__('PHP %s', 'hk-funeral-cpt'), $blocked['requires_php']);
             /* translators: %s: PHP version */
             $has[] = sprintf(__('PHP %s', 'hk-funeral-cpt'), PHP_VERSION);
         }
-        if (!empty($release->hk_requires_wp)) {
+        if ($blocked['requires'] !== '') {
             /* translators: %s: WordPress version */
-            $needs[] = sprintf(__('WordPress %s', 'hk-funeral-cpt'), $release->hk_requires_wp);
+            $needs[] = sprintf(__('WordPress %s', 'hk-funeral-cpt'), $blocked['requires']);
             /* translators: %s: WordPress version */
             $has[] = sprintf(__('WordPress %s', 'hk-funeral-cpt'), get_bloginfo('version'));
         }
@@ -587,8 +792,8 @@ class HK_Funeral_GitHub_Updater {
             '<div class="notice notice-info is-dismissible"><p>%s</p></div>',
             esc_html(sprintf(
                 /* translators: 1: new plugin version, 2: required versions, 3: this site's versions, 4: installed plugin version */
-                __('HumanKind Funeral Suite %1$s needs %2$s or later. This site has %3$s, so it stays on %4$s, which keeps working. The update will be offered once this site meets those requirements.', 'hk-funeral-cpt'),
-                $latest_version,
+                __('HumanKind Funeral Suite %1$s needs %2$s or later. This site has %3$s, so %1$s isn\'t offered here. Version %4$s keeps working, and %1$s will be offered once this site meets those requirements.', 'hk-funeral-cpt'),
+                $blocked['version'],
                 implode($and, $needs),
                 implode($and, $has),
                 $current_version
@@ -615,8 +820,10 @@ class HK_Funeral_GitHub_Updater {
             activate_plugin($this->basename);
         }
 
-        // Clear the cache to force a fresh check
-        delete_transient(self::CACHE_KEY);
+        // Clear the caches to force a fresh check
+        delete_transient(self::RELEASES_KEY);
+        delete_transient(self::OFFER_KEY);
+        delete_transient(self::LEGACY_CACHE_KEY);
 
         return $result;
     }

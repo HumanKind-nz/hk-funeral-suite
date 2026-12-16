@@ -50,7 +50,14 @@ jobs:
       - name: Create zip file
         run: cd build && zip -r hk-funeral-suite-${{ env.VERSION }}.zip hk-funeral-suite
       
+      # A tag with a hyphen (v1.4.26-rc.1, -beta.1, -alpha.1) is published as
+      # a prerelease and never marked latest; the updater never offers a
+      # prerelease. Any other 1.x tag is a full release and is marked latest
+      # explicitly, so GitHub's "latest" stays on the 1.x line (2.x releases
+      # are published without it; see the 2.x release workflow).
       - name: Create GitHub release
         uses: softprops/action-gh-release@v3
         with:
           files: build/hk-funeral-suite-${{ env.VERSION }}.zip
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}

@@ -8,9 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.4.25] - 2026-12-16
 
 ### Changed
-- **The updater no longer offers a release this site can't run.** Before offering an update it reads that release's "Requires PHP" and "Requires at least" headers from GitHub. If the site's PHP or WordPress is older, the update isn't offered at all, and the Plugins screen shows a short note instead, for example that 2.0 needs PHP 8.1 and WordPress 6.6. The site stays on 1.4, which keeps working. Without this, once 2.0 is released a site on PHP 7.4 or 8.0 would install it and break.
-- If those headers can't be read (GitHub down, rate limited), the updater still offers 1.4.x updates but holds back a new major version until it can check. It tries again within the hour.
-- Updates now carry `requires_php` and `requires`, so WordPress shows them in "View details" and in its own compatibility checks.
+- **The updater offers the newest release this site can run, not just GitHub's "latest" release.** It reads the list of releases, skips drafts and prereleases, and walks down from the newest one that is newer than the installed version. A release is offered only if it has the plugin zip named for its tag and the site meets that release's "Requires PHP" and "Requires at least". So when 2.0 is out, a site on PHP 7.4 or 8.0 keeps getting 1.4.x updates and is never offered 2.0, which would break it. The Plugins screen shows a short note instead, for example that 2.0 needs PHP 8.1 and WordPress 6.6.
+- **A new major version is offered only when its requirements are known.** It must name both "Requires PHP" and "Requires at least", and the site must meet them. If they can't be read (GitHub down, rate limited, missing from the header), it is held back and same-major updates are still offered. It tries again within the hour.
+- **While GitHub can't be reached, an update already on offer stays only if this updater checked it in the last 7 days** and the site still meets its requirements. Anything else is removed rather than left in place.
+- Updates and "View details" carry the offered release's `requires_php` and `requires`, so WordPress shows them and uses them in its own compatibility checks.
+- The updater loads WordPress's plugin functions itself if they aren't loaded yet, instead of assuming they are.
+- Release workflow: tags with a hyphen (`-rc.1`, `-beta.1`) are published as prereleases, which are never offered as updates. Full 1.x releases are marked latest explicitly.
 
 ## [1.4.24] - 2026-11-25
 
@@ -31,7 +34,7 @@ Superseded by 1.4.23, which carries the same Pricing Packages fix on top of 1.4.
 ## [1.4.21] - 2026-09-18
 
 ### Fixed
-- **Fatal error after every save of a package, casket, urn or other suite post type on Beaver Builder sites.** The shared cache purge called `FLBuilderModel::delete_asset_cache_for_post()`, which Beaver Builder does not have (2.11.1 checked). The post saved, then the request died on shutdown, so editors saw the critical error screen instead of the edit screen. Found on forrests.co.nz, 14 times on 18 Sep 2026. It now calls `delete_all_asset_cache( $post_id )`, behind a `method_exists()` check.
+- **Fatal error after every save of a package, casket, urn or other suite post type on Beaver Builder sites.** The shared cache purge called `FLBuilderModel::delete_asset_cache_for_post()`, which Beaver Builder does not have (2.11.1 checked). The post saved, then the request died on shutdown, so editors saw the critical error screen instead of the edit screen. Found on a production site, 14 times on 18 Sep 2026. It now calls `delete_all_asset_cache( $post_id )`, behind a `method_exists()` check.
 - **The follow-up page cache purge never ran.** It called `wcph_purge()`, but Weave Cache Purge Helper's function is `wcph_direct_purge()`, so a price change could sit behind a cached page until it expired. Fixed in the shared purge and in the REST meta fallback.
 
 ### Security
