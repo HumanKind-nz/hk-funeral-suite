@@ -5,6 +5,13 @@ All notable changes to the HumanKind Funeral Suite plugin will be documented in 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.25] - 2026-12-16
+
+### Changed
+- **The updater no longer offers a release this site can't run.** Before offering an update it reads that release's "Requires PHP" and "Requires at least" headers from GitHub. If the site's PHP or WordPress is older, the update isn't offered at all, and the Plugins screen shows a short note instead, for example that 2.0 needs PHP 8.1 and WordPress 6.6. The site stays on 1.4, which keeps working. Without this, once 2.0 is released a site on PHP 7.4 or 8.0 would install it and break.
+- If those headers can't be read (GitHub down, rate limited), the updater still offers 1.4.x updates but holds back a new major version until it can check. It tries again within the hour.
+- Updates now carry `requires_php` and `requires`, so WordPress shows them in "View details" and in its own compatibility checks.
+
 ## [1.4.24] - 2026-11-25
 
 ### Changed
