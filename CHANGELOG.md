@@ -44,7 +44,6 @@ A rewrite of the plugin, plus the new catalogue sync module and opt-in block the
   - The four existing shortcodes are unchanged
 - **Generic `[hk_content]` shortcode** renders any HK CPT's freeform content (casket, urn, monument, keepsake, package, staff) with the meta block stripped — for page builders that otherwise leak block markup. `[hk_team_member_content]` is retained as a back-compat alias
 - **Settings link** on Plugins screen (next to Deactivate)
-- **Google Sheets lock indicator** in block editor when price sync is enabled
 - **Sortable columns** for price, order, position, and qualification in admin lists
 - **Shortcode copy button** in package admin columns
 
@@ -57,10 +56,12 @@ A rewrite of the plugin, plus the new catalogue sync module and opt-in block the
 - **Funeral Staff see notices only.** A user whose only funeral role is Funeral Staff no longer sees Posts, the suite post types (team members, pricing packages, caskets, urns, monuments, keepsakes) or Relevanssi in the sidebar, nor those types in the admin bar's New menu: they add and remove notices and change their own password. Funeral Managers, Website Owners, Editors and Administrators keep everything. Cosmetic like the Tools and Presto Player hiding: the screens still open by URL. Filters `hk_fs_funeral_staff_hidden_types`, `hk_fs_funeral_staff_hidden_menus` and `hk_fs_full_menu_roles` (2.0.0-rc.6)
 - **Added** Posts sits below Pages in the Website Owner menu built by the Weave Dashboard plugin, as funeral sites rarely blog. `hk_fs_posts_below_pages` switches it off
 - **Improved** uninstall cleanup — all options, transients, and compatibility settings properly removed
-- **Updated** settings page with tabbed interface: General, Integration, Compatibility, About
+- **Updated** settings page with tabbed interface: General, Compatibility, About
 - **The editor lock is read-only through `/wp/v2/settings`.** `hk_fs_catalogue_managed_types` is still readable there, but marked `readonly` and any write is ignored, so a site admin can't unlock catalogue-managed types from the browser. Set it with WP-CLI or `update_option()` when provisioning
 - **Uninstall removes the catalogue options**: the editor lock, the option fallback for the secret, and any other `hk_fs_catalogue_*` option or transient. Synced posts, their master IDs and media are left alone
-- **Google Sheets price sync is ignored for catalogue-managed types** — a type in `hk_fs_catalogue_managed_types` has exactly one write path (the catalogue), so `is_managed_by_sheets()` returns false for it even if the per-type Sheets toggle is on. Packages are unaffected: they are never catalogue-managed, so Sheets sync remains available for them
+
+### Removed
+- **Google Sheets price sync** (2.0.0-rc.7). No site syncs prices from a sheet any more. Where its "managed by Google Sheets" switch was still on, all it did was lock the price fields in the editor, so staff couldn't change a price. The Integration settings tab, the switches, the locked price field and its notice, and the cloud icon in the Price column are gone, and package, casket, urn, monument and keepsake prices save from the editor as normal. The first admin page load after the update deletes the five `hk_fs_{type}_price_google_sheets` options (and the plural names 1.4.x also registered), once, gated on the new `hk_fs_upgrade_version` option. Prices still save through the REST API for any type registered with the plugin; the sync's REST shim that copied `meta` into `meta_input` is gone, as WordPress saves registered meta itself
 
 ### Fixed
 - Catalogue sync: re-adding a product to a range republishes its drafted post instead of creating a duplicate, even when another plugin narrows post statuses during REST requests.

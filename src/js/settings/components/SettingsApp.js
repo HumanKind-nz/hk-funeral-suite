@@ -7,7 +7,6 @@ import { __ } from '@wordpress/i18n';
 import { TabPanel, Spinner, Notice } from '@wordpress/components';
 import useSettings from '../hooks/useSettings';
 import GeneralTab from './GeneralTab';
-import IntegrationTab from './IntegrationTab';
 import CompatibilityTab from './CompatibilityTab';
 import AboutTab from './AboutTab';
 
@@ -16,11 +15,6 @@ const TABS = [
 		name: 'general',
 		title: __( 'General', 'hk-funeral-suite' ),
 		className: 'hk-fs-tab-general',
-	},
-	{
-		name: 'integration',
-		title: __( 'Integration', 'hk-funeral-suite' ),
-		className: 'hk-fs-tab-integration',
 	},
 	{
 		name: 'compatibility',
@@ -73,8 +67,6 @@ export default function SettingsApp() {
 					switch ( tab.name ) {
 						case 'general':
 							return <GeneralTab { ...tabProps } />;
-						case 'integration':
-							return <IntegrationTab { ...tabProps } />;
 						case 'compatibility':
 							return <CompatibilityTab { ...tabProps } />;
 						case 'about':

@@ -2,12 +2,11 @@
  * Pricing Package meta block — editor component.
  *
  * Fields: price, intro, display order.
- * Price supports Google Sheets lock.
  */
 import { __ } from '@wordpress/i18n';
 import { useEntityProp } from '@wordpress/core-data';
 import { useSelect } from '@wordpress/data';
-import { TextControl, TextareaControl, Notice } from '@wordpress/components';
+import { TextControl, TextareaControl } from '@wordpress/components';
 import { useBlockProps } from '@wordpress/block-editor';
 
 export default function Edit() {
@@ -21,8 +20,6 @@ export default function Edit() {
 	);
 
 	const [ meta, setMeta ] = useEntityProp( 'postType', postType, 'meta' );
-
-	const isSheetsManaged = window.hkFsBlockData?.isSheetsManaged || false;
 
 	const updateMeta = ( key, value ) => {
 		setMeta( { ...meta, [ key ]: value } );
@@ -41,7 +38,6 @@ export default function Edit() {
 					onChange={ ( value ) =>
 						updateMeta( '_hk_fs_package_price', value )
 					}
-					disabled={ isSheetsManaged }
 					help={ __(
 						'Enter a numeric price (e.g., 4995.00) or text like "P.O.A."',
 						'hk-funeral-suite'
@@ -79,19 +75,6 @@ export default function Edit() {
 				}
 				rows={ 3 }
 			/>
-
-			{ isSheetsManaged && (
-				<Notice status="warning" isDismissible={ false }>
-					<strong>
-						{ __( 'Managed via Google Sheets', 'hk-funeral-suite' ) }
-					</strong>
-					<br />
-					{ __(
-						'Price is managed through Google Sheets integration and cannot be modified here.',
-						'hk-funeral-suite'
-					) }
-				</Notice>
-			) }
 		</div>
 	);
 }

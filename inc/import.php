@@ -23,7 +23,7 @@ function bootstrap(): void {
 	// WP All Import Pro.
 	add_action( 'pmxi_saved_post', __NAMESPACE__ . '\\add_blocks_after_import', 10, 3 );
 
-	// REST API inserts (Google Sheets, external tools).
+	// REST API inserts (external tools).
 	$cpt_slugs = \HKFuneralSuite\PostTypes\get_all_cpt_slugs();
 	foreach ( $cpt_slugs as $slug ) {
 		add_action( "rest_insert_{$slug}", __NAMESPACE__ . '\\add_blocks_after_api_insert', 10, 3 );

@@ -21,10 +21,13 @@ foreach ( $cpt_keys as $cpt ) {
 	delete_option( "hk_fs_enable_public_{$cpt}" );
 }
 
-// Remove Google Sheets integration settings.
+// Remove the Google Sheets price sync switches (removed in 2.0.0-rc.7; the
+// upgrade deletes them too). Singular names, and the plural ones 1.4.x
+// also registered.
 $product_keys = [ 'package', 'casket', 'urn', 'monument', 'keepsake' ];
 foreach ( $product_keys as $product ) {
 	delete_option( "hk_fs_{$product}_price_google_sheets" );
+	delete_option( "hk_fs_{$product}s_price_google_sheets" );
 }
 
 // Remove theme/plugin compatibility settings.
@@ -36,6 +39,7 @@ delete_option( 'hk_fs_seopress_metabox_compatibility' );
 // Remove migration and internal flags.
 delete_option( 'hk_fs_caps_migrated_v2' );
 delete_option( 'hk_fs_legacy_roles_version' );
+delete_option( 'hk_fs_upgrade_version' );
 delete_option( 'hk_fs_flush_rewrite_rules' );
 delete_option( 'hk_fs_roles_updated' );
 

@@ -176,9 +176,8 @@ function setup_product_columns( string $slug, string $post_type ): void {
 	// Display column data.
 	add_action( "manage_{$slug}_posts_custom_column", function ( $column, $post_id ) use ( $post_type ) {
 		if ( $column === 'price' ) {
-			$price   = get_post_meta( $post_id, "_hk_fs_{$post_type}_price", true );
-			$managed = \HKFuneralSuite\GoogleSheets\is_managed_by_sheets( $post_type );
-			echo_price_column( $price, $managed );
+			$price = get_post_meta( $post_id, "_hk_fs_{$post_type}_price", true );
+			echo_price_column( $price );
 		}
 	}, 10, 2 );
 
@@ -223,9 +222,8 @@ function setup_package_columns(): void {
 
 	add_action( 'manage_hk_fs_package_posts_custom_column', function ( $column, $post_id ) {
 		if ( $column === 'price' ) {
-			$price   = get_post_meta( $post_id, '_hk_fs_package_price', true );
-			$managed = \HKFuneralSuite\GoogleSheets\is_managed_by_sheets( 'package' );
-			echo_price_column( $price, $managed );
+			$price = get_post_meta( $post_id, '_hk_fs_package_price', true );
+			echo_price_column( $price );
 		}
 		if ( $column === 'order' ) {
 			$order = get_post_meta( $post_id, '_hk_fs_package_order', true );
@@ -324,18 +322,14 @@ function setup_staff_columns(): void {
 /**
  * Echo price column HTML.
  *
- * @param string $price   Price value.
- * @param bool   $managed Whether managed by Google Sheets.
+ * @param string $price Price value.
  */
-function echo_price_column( string $price, bool $managed ): void {
+function echo_price_column( string $price ): void {
 	if ( ! empty( $price ) ) {
 		if ( is_numeric( $price ) ) {
 			echo '$' . esc_html( number_format( (float) $price, 2 ) );
 		} else {
 			echo esc_html( $price );
-		}
-		if ( $managed ) {
-			echo ' <span class="dashicons dashicons-cloud" style="color:#0073aa;" title="Managed via Google Sheets"></span>';
 		}
 	} else {
 		echo '&mdash;';

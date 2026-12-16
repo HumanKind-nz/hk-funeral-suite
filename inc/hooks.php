@@ -15,6 +15,11 @@ namespace HKFuneralSuite\Hooks;
 defined( 'WPINC' ) || exit;
 
 /**
+ * Option holding the plugin version whose upgrade steps last ran here.
+ */
+const UPGRADE_OPTION = 'hk_fs_upgrade_version';
+
+/**
  * Bootstrap — hook everything.
  */
 function bootstrap(): void {
@@ -25,6 +30,9 @@ function bootstrap(): void {
 	// Capabilities — standard post caps; the 1.x roles are kept working.
 	add_action( 'admin_init', __NAMESPACE__ . '\\maybe_migrate_capabilities' );
 	add_filter( 'map_meta_cap', 'HKFuneralSuite\\LegacyRoles\\map_suite_meta_caps', 9, 4 );
+
+	// One-time upgrade steps, once per plugin version.
+	add_action( 'admin_init', __NAMESPACE__ . '\\maybe_run_upgrades' );
 
 	// Rewrite rule flushing.
 	add_action( 'admin_init', __NAMESPACE__ . '\\maybe_flush_rules' );
@@ -71,6 +79,8 @@ function activate(): void {
 	// Keep the 1.x funeral_staff / funeral_manager roles working.
 	maybe_migrate_capabilities();
 
+	maybe_run_upgrades();
+
 	flush_rewrite_rules();
 }
 
@@ -98,6 +108,56 @@ function maybe_migrate_capabilities(): void {
 	}
 
 	\HKFuneralSuite\LegacyRoles\run();
+}
+
+// ─── Upgrade Steps ──────────────────────────────────────────────────────────
+
+/**
+ * Run the upgrade steps this site hasn't had yet.
+ *
+ * The option records the plugin version the steps last ran at. Each step
+ * is gated on the version that introduced it, so a site that skips a
+ * release still gets that release's step, and every step runs once.
+ */
+function maybe_run_upgrades(): void {
+	$done = (string) get_option( UPGRADE_OPTION, '0' );
+
+	if ( version_compare( $done, HK_FS_VERSION, '>=' ) ) {
+		return;
+	}
+
+	if ( version_compare( $done, '2.0.0-rc.7', '<' ) ) {
+		remove_google_sheets_options();
+	}
+
+	update_option( UPGRADE_OPTION, HK_FS_VERSION );
+}
+
+/**
+ * 2.0.0-rc.7: the Google Sheets price sync is gone, so its per-type
+ * switches are deleted. Left on, they only locked the price fields.
+ *
+ * Covers the singular names the settings screens saved and the plural
+ * names 1.4.x also registered.
+ */
+function remove_google_sheets_options(): void {
+	foreach ( get_google_sheets_option_names() as $option ) {
+		delete_option( $option );
+	}
+}
+
+/**
+ * Every option name the Google Sheets price sync used.
+ *
+ * @return string[]
+ */
+function get_google_sheets_option_names(): array {
+	$names = [];
+	foreach ( [ 'package', 'casket', 'urn', 'monument', 'keepsake' ] as $type ) {
+		$names[] = "hk_fs_{$type}_price_google_sheets";
+		$names[] = "hk_fs_{$type}s_price_google_sheets";
+	}
+	return $names;
 }
 
 // ─── Rewrite Rules ──────────────────────────────────────────────────────────

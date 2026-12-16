@@ -49,23 +49,11 @@ Each CPT has a dedicated Gutenberg block for structured data entry using `useEnt
 
 ### Settings Page
 
-React-powered settings at **Settings > HK Funeral Suite** with four tabs:
+React-powered settings at **Settings > HK Funeral Suite** with three tabs:
 
 - **General** — enable/disable CPTs and public visibility
-- **Integration** — Google Sheets price sync per product type
 - **Compatibility** — theme/plugin meta box cleanup (GeneratePress, Page Builder Framework, HappyFiles, SEOPress)
 - **About** — plugin info and links
-
-### Google Sheets Price Sync
-
-One-way sync from Google Sheets to WordPress for managing pricing across multiple sites. When enabled:
-
-- Price fields are locked in the block editor
-- Visual indicators show externally managed pricing
-- REST API accepts updates from the Google Apps Script
-- Caches clear automatically on price changes
-
-Enable per product type in **Settings > HK Funeral Suite > Integration**.
 
 ### Shortcodes
 
@@ -136,7 +124,6 @@ hk-funeral-suite/
 │   ├── admin-columns.php              # Admin list table columns
 │   ├── hooks.php                      # Activation, compatibility, admin tweaks
 │   ├── settings-page.php              # React settings page (HK_Funeral_Settings)
-│   ├── google-sheets.php              # Google Sheets price sync integration
 │   ├── shortcodes.php                 # Shortcode registration
 │   ├── display.php                    # Product query, price formatting, category grouping
 │   ├── product-grid.php               # Product grid renderer (block and shortcode)

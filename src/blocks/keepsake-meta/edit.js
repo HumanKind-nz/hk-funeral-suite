@@ -2,12 +2,11 @@
  * Keepsake meta block — editor component.
  *
  * Fields: price, product code, metal, stones.
- * Price supports Google Sheets lock.
  */
 import { __ } from '@wordpress/i18n';
 import { useEntityProp } from '@wordpress/core-data';
 import { useSelect } from '@wordpress/data';
-import { TextControl, SelectControl, Notice } from '@wordpress/components';
+import { TextControl, SelectControl } from '@wordpress/components';
 import { useBlockProps } from '@wordpress/block-editor';
 
 export default function Edit() {
@@ -21,8 +20,6 @@ export default function Edit() {
 	);
 
 	const [ meta, setMeta ] = useEntityProp( 'postType', postType, 'meta' );
-
-	const isSheetsManaged = window.hkFsBlockData?.isSheetsManaged || false;
 
 	const updateMeta = ( key, value ) => {
 		setMeta( { ...meta, [ key ]: value } );
@@ -58,7 +55,6 @@ export default function Edit() {
 					onChange={ ( value ) =>
 						updateMeta( '_hk_fs_keepsake_price', value )
 					}
-					disabled={ isSheetsManaged }
 					help={ __(
 						'Enter a numeric price (e.g., 95.00) or text like "P.O.A."',
 						'hk-funeral-suite'
@@ -91,19 +87,6 @@ export default function Edit() {
 					}
 				/>
 			</div>
-
-			{ isSheetsManaged && (
-				<Notice status="warning" isDismissible={ false }>
-					<strong>
-						{ __( 'Managed via Google Sheets', 'hk-funeral-suite' ) }
-					</strong>
-					<br />
-					{ __(
-						'Price is managed through Google Sheets integration and cannot be modified here.',
-						'hk-funeral-suite'
-					) }
-				</Notice>
-			) }
 		</div>
 	);
 }

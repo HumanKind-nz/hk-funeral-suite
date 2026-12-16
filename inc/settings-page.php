@@ -30,14 +30,6 @@ class HK_Funeral_Settings {
 		'keepsakes' => 'hk_fs_keepsake',
 	];
 
-	private array $product_types = [
-		'packages'  => 'package',
-		'caskets'   => 'casket',
-		'urns'      => 'urn',
-		'monuments' => 'monument',
-		'keepsakes' => 'keepsake',
-	];
-
 	public static function get_instance(): self {
 		if ( null === self::$instance ) {
 			self::$instance = new self();
@@ -111,16 +103,6 @@ class HK_Funeral_Settings {
 		// Public visibility (per CPT).
 		foreach ( $cpt_keys as $cpt ) {
 			register_setting( 'hk_fs_settings', "hk_fs_enable_public_{$cpt}", [
-				'type'              => 'boolean',
-				'default'           => false,
-				'sanitize_callback' => 'rest_sanitize_boolean',
-				'show_in_rest'      => true,
-			] );
-		}
-
-		// Google Sheets price sync (per product CPT).
-		foreach ( $this->product_types as $api_key ) {
-			register_setting( 'hk_fs_settings', "hk_fs_{$api_key}_price_google_sheets", [
 				'type'              => 'boolean',
 				'default'           => false,
 				'sanitize_callback' => 'rest_sanitize_boolean',

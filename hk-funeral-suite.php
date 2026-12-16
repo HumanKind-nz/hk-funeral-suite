@@ -3,7 +3,7 @@
  * Plugin Name: HumanKind Funeral Suite
  * Plugin URI: https://github.com/HumanKind-nz/hk-funeral-suite/
  * Description: Custom post types, taxonomies, fields and specialised Gutenberg blocks for funeral home websites.
- * Version: 2.0.0-rc.6
+ * Version: 2.0.0-rc.7
  * Author: HumanKind, Weave Digital Studio, Gareth Bissland
  * Author URI: https://weave.co.nz
  * License: GPL v2.0 or later
@@ -22,7 +22,7 @@ defined( 'WPINC' ) || exit;
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
-define( 'HK_FS_VERSION', '2.0.0-rc.6' );
+define( 'HK_FS_VERSION', '2.0.0-rc.7' );
 define( 'HK_FS_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'HK_FS_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'HK_FS_BASENAME', plugin_basename( __FILE__ ) );
@@ -31,7 +31,6 @@ define( 'HK_FS_PLUGIN_FILE', __FILE__ );
 // ─── Load modules ───────────────────────────────────────────────────────────
 
 require_once HK_FS_PLUGIN_DIR . 'inc/post-types.php';
-require_once HK_FS_PLUGIN_DIR . 'inc/google-sheets.php';
 require_once HK_FS_PLUGIN_DIR . 'inc/block-editor.php';
 require_once HK_FS_PLUGIN_DIR . 'inc/admin-columns.php';
 require_once HK_FS_PLUGIN_DIR . 'inc/admin-menu.php';
@@ -55,7 +54,6 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 // ─── Bootstrap modules ─────────────────────────────────────────────────────
 
 HKFuneralSuite\PostTypes\bootstrap();
-HKFuneralSuite\GoogleSheets\bootstrap();
 HKFuneralSuite\BlockEditor\bootstrap();
 HKFuneralSuite\Blocks\bootstrap();
 HKFuneralSuite\AdminColumns\bootstrap();

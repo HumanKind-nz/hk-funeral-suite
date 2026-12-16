@@ -5,8 +5,7 @@
  * Auto-discovers and registers all blocks from the build/blocks/ directory.
  * Skips blocks for disabled CPTs. Dynamic blocks get their PHP render
  * callback from get_block_render_callbacks(). Also registers the plugin's
- * block patterns, and enqueues the Google Sheets lock data so block edit
- * components can disable price fields when needed.
+ * block patterns.
  *
  * @package HKFuneralSuite
  */
@@ -24,7 +23,6 @@ function bootstrap(): void {
 	add_action( 'init', __NAMESPACE__ . '\\register_blocks' );
 	add_action( 'init', __NAMESPACE__ . '\\register_block_category' );
 	add_action( 'init', __NAMESPACE__ . '\\register_patterns', 20 );
-	add_action( 'enqueue_block_editor_assets', __NAMESPACE__ . '\\enqueue_block_data' );
 }
 
 /**
@@ -198,36 +196,4 @@ function get_pattern_content( string $file, array $pattern ): string { // phpcs:
 	ob_start();
 	include $path;
 	return (string) ob_get_clean();
-}
-
-/**
- * Enqueue block data for the editor.
- *
- * Passes Google Sheets lock status so edit components can disable price fields.
- */
-function enqueue_block_data(): void {
-	$screen = get_current_screen();
-	if ( ! $screen ) {
-		return;
-	}
-
-	$post_type = $screen->post_type;
-	$type      = str_replace( 'hk_fs_', '', $post_type );
-
-	$sheets_map = \HKFuneralSuite\GoogleSheets\get_sheets_cpt_map();
-
-	// Only enqueue for our CPTs.
-	if ( ! in_array( $type, $sheets_map, true ) ) {
-		return;
-	}
-
-	$is_managed = \HKFuneralSuite\GoogleSheets\is_managed_by_sheets( $type );
-
-	wp_add_inline_script(
-		'wp-blocks',
-		'window.hkFsBlockData = ' . wp_json_encode( [
-			'isSheetsManaged' => $is_managed,
-		] ) . ';',
-		'before'
-	);
 }
