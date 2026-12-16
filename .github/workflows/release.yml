@@ -6,6 +6,10 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # Creating the release and uploading its zip needs write access to the
+    # repository contents.
+    permissions:
+      contents: write
     
     steps:
       - name: Checkout code

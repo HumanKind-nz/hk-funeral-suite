@@ -184,13 +184,22 @@ function hk_fs_create_block_directories() {
 }
 
 /**
- * Initialize GitHub updater if we're in admin
+ * Initialize the GitHub updater.
+ *
+ * Its install guards (the downloaded package's requirements are checked
+ * before anything is replaced, and an offer this site can't run is dropped
+ * from the update list) run on every request, so background and WP-CLI
+ * updates get them too. Looking for updates on GitHub happens in wp-admin
+ * only.
  */
 function hk_fs_init_github_updater() {
-    if (is_admin() && file_exists(HK_FS_PLUGIN_DIR . 'includes/admin/class-github-updater.php')) {
+    if (file_exists(HK_FS_PLUGIN_DIR . 'includes/admin/class-github-updater.php')) {
         require_once HK_FS_PLUGIN_DIR . 'includes/admin/class-github-updater.php';
         // Pass the main plugin file path, not __FILE__ which would refer to the current file
-        HK_Funeral_GitHub_Updater::init(HK_FS_PLUGIN_FILE);
+        $updater = HK_Funeral_GitHub_Updater::init(HK_FS_PLUGIN_FILE);
+        if (is_admin()) {
+            $updater->enable_update_checks();
+        }
     }
 }
 add_action('init', 'hk_fs_init_github_updater');
