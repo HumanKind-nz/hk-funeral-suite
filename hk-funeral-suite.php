@@ -40,6 +40,12 @@ add_action('plugins_loaded', 'hk_fs_load_textdomain');
  */
 function hk_fs_cleanup_plugin() {
     delete_option('hk_fs_enabled_cpts');
+
+    // GitHub updater: requirements per release tag, and its caches
+    delete_option('hk_fs_github_requirements');
+    foreach (['hk_fs_github_releases', 'hk_fs_github_backoff', 'hk_fs_github_offer', 'hk_funeral_github_response'] as $transient) {
+        delete_transient($transient);
+    }
 }
 register_uninstall_hook(__FILE__, 'hk_fs_cleanup_plugin');
 

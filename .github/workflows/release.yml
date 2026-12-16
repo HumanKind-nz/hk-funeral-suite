@@ -14,6 +14,21 @@ jobs:
       - name: Get the version
         id: get_version
         run: echo "VERSION=${GITHUB_REF#refs/tags/}" >> $GITHUB_ENV
+
+      # This workflow (on the 1.x line, main) releases 1.x tags only:
+      # v1.<minor>.<patch>, optionally with a prerelease suffix (-rc.1).
+      # 2.x tags are released by the 2.x line's own workflow. Any other tag
+      # is refused before anything is built or published.
+      - name: Refuse tags that aren't 1.x
+        run: |
+          if [[ ! "$VERSION" =~ ^v1\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::$VERSION is not a 1.x release tag (v1.x.y). This workflow only releases the 1.x line."
+            exit 1
+          fi
+
+      # The plugin header Version and HK_FS_VERSION must match the tag.
+      - name: Check the plugin version matches the tag
+        run: bin/check-version.sh "$VERSION"
       
       - name: Set up PHP
         uses: shivammathur/setup-php@v2
@@ -34,6 +49,7 @@ jobs:
                   --exclude='.github' \
                   --exclude='build' \
                   --exclude='.gitignore' \
+                  --exclude='bin' \
                   --exclude='CHANGELOG.md' \
                   --exclude='composer.json' \
                   --exclude='composer.lock' \
