@@ -69,7 +69,9 @@ $hk_fs_uninstall_site = static function (): void {
 		delete_option( $hk_fs_option );
 	}
 
-	// Remove the GitHub updater caches (and the one used before 2.0.0-rc.7).
+	// Remove the GitHub updater's stored requirements and caches (and the
+	// cache used before 2.0.0-rc.7).
+	delete_option( 'hk_fs_github_requirements' );
 	delete_transient( 'hk_fs_github_releases' );
 	delete_transient( 'hk_fs_github_backoff' );
 	delete_transient( 'hk_fs_github_offer' );

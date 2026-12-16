@@ -36,7 +36,9 @@ The plugin includes a GitHub updater. It offers the newest full release (not a p
 
 ### Releasing
 
-Push a version tag (`v2.0.1`) to build and publish a release. Before tagging, bump the plugin header `Version`, `HK_FS_VERSION` and `package.json`, and check with `bin/check-version.sh v2.0.1`: the release workflow runs the same check and stops on a mismatch. A tag with a hyphen (`v2.0.1-rc.1`) is published as a prerelease, which sites are never offered. Full 2.x releases are not marked as GitHub's "latest" release unless the repository variable `HKFS_MAKE_LATEST` is `true`, so sites on 1.4.24 or earlier, which only read "latest", update to 1.4.x first.
+Push a version tag (`v2.0.1`) to build and publish a release. This branch's workflow releases 2.x tags only (1.x tags are released from `main`) and refuses anything else. Before tagging, bump the plugin header `Version`, `HK_FS_VERSION` and `package.json`, and check with `bin/check-version.sh v2.0.1`: the release workflow runs the same check and stops on a mismatch. A tag with a hyphen (`v2.0.1-rc.1`) is published as a prerelease, which sites are never offered.
+
+2.x releases are never marked as GitHub's "latest" release, and there is no setting for it. Sites on 1.4.24 or earlier update from "latest" without checking requirements, so a 2.x "latest" would break any of them on PHP 7.4 or 8.0. With "latest" left on 1.x, they take 1.4.25 first, whose updater offers 2.x only to sites that can run it.
 
 ## What's Included
 

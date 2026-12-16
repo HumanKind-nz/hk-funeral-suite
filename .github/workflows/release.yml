@@ -19,35 +19,21 @@ jobs:
         id: get_version
         run: echo "VERSION=${GITHUB_REF#refs/tags/}" >> "$GITHUB_ENV"
 
+      # This workflow (on the 2.x line) releases 2.x tags only:
+      # v2.<minor>.<patch>, optionally with a prerelease suffix (-rc.1).
+      # 1.x tags are released by the 1.x line's workflow on main. Any other
+      # tag is refused before anything is built or published.
+      - name: Refuse tags that aren't 2.x
+        run: |
+          if [[ ! "$VERSION" =~ ^v2\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::$VERSION is not a 2.x release tag (v2.x.y). This workflow only releases the 2.x line."
+            exit 1
+          fi
+
       # The plugin header Version and HK_FS_VERSION must match the tag, so a
       # release never ships with a version the updater would misread.
       - name: Check the plugin version matches the tag
         run: bin/check-version.sh "$VERSION"
-
-      # Prerelease tags (with a hyphen, e.g. v2.0.0-rc.1) are prereleases and
-      # never latest. Full releases are NOT marked latest unless the
-      # repository variable HKFS_MAKE_LATEST is set to "true" (Settings >
-      # Secrets and variables > Actions > Variables). Until then GitHub's
-      # "latest" release stays on 1.4.x: 1.4.24 and earlier only read
-      # releases/latest, so they take 1.4.25 first, whose updater reads the
-      # full release list and offers 2.x only to sites that can run it.
-      # 1.4.25+ and 2.x find releases whether or not they are latest.
-      - name: Release type
-        id: kind
-        env:
-          HKFS_MAKE_LATEST: ${{ vars.HKFS_MAKE_LATEST }}
-        run: |
-          if [[ "$VERSION" == *-* ]]; then
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-            echo "make_latest=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-            if [ "${HKFS_MAKE_LATEST:-}" = "true" ]; then
-              echo "make_latest=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "make_latest=false" >> "$GITHUB_OUTPUT"
-            fi
-          fi
 
       - name: Set up Node
         uses: actions/setup-node@v7
@@ -88,8 +74,17 @@ jobs:
             echo "generate=true" >> "$GITHUB_OUTPUT"
           fi
 
-      # See "Release type" above for prerelease and make_latest. The updater
-      # never offers a prerelease.
+      # A tag with a hyphen (v2.0.1-rc.1) is a prerelease, which the updater
+      # never offers.
+      #
+      # 2.x releases are never marked as GitHub's "latest" release, by
+      # design, and there is no switch for it. Sites on 1.4.24 and earlier
+      # update from releases/latest only, without checking requirements: if
+      # a 2.x release were latest, a site on PHP 7.4 or 8.0 would install it
+      # and break. With "latest" left on 1.x, those sites take 1.4.25 first,
+      # whose updater reads the whole release list and offers 2.x only to
+      # sites that can run it. 1.4.25+ and 2.x find releases whether or not
+      # they are latest. Revisit only once no site runs 1.4.24 or earlier.
       - name: Create GitHub release
         uses: softprops/action-gh-release@v3
         with:
@@ -98,5 +93,5 @@ jobs:
           fail_on_unmatched_files: true
           body_path: ${{ steps.notes.outputs.body_path }}
           generate_release_notes: ${{ steps.notes.outputs.generate }}
-          prerelease: ${{ steps.kind.outputs.prerelease }}
-          make_latest: ${{ steps.kind.outputs.make_latest }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: "false"
