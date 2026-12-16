@@ -7,6 +7,11 @@
  * pattern from weave-cache-purge-helper, improved with better error
  * handling and plugin details modal support.
  *
+ * Only offers a release this site can run: before offering it, reads that
+ * release's own "Requires PHP" and "Requires at least" headers from the
+ * main plugin file at its tag. If they can't be read, a new major version
+ * is held back and same-major updates are still offered.
+ *
  * Uses a class because the updater maintains state (transients, version
  * info, plugin data). This is the one exception to the functions-only rule.
  *
@@ -70,6 +75,12 @@ class HK_Funeral_GitHub_Updater {
 	/** Hours to cache an error response (prevents constant retries). */
 	private const ERROR_CACHE_DURATION = 1;
 
+	/** Main plugin file in the repository, read at the release tag for its requirements. */
+	private const MAIN_FILE = 'hk-funeral-suite.php';
+
+	/** How much of the main plugin file holds its header (same as get_file_data()). */
+	private const HEADER_BYTES = 8192;
+
 	// -- Lifecycle ------------------------------------------------------------
 
 	/**
@@ -84,6 +95,10 @@ class HK_Funeral_GitHub_Updater {
 		add_filter( 'pre_set_site_transient_update_plugins', [ $this, 'check_update' ] );
 		add_filter( 'plugins_api', [ $this, 'plugin_info' ], 20, 3 );
 		add_filter( 'upgrader_post_install', [ $this, 'after_install' ], 10, 3 );
+
+		// Quiet note on the Plugins screen when a newer release needs more than this site has.
+		add_action( 'admin_notices', [ $this, 'requirements_notice' ] );
+		add_action( 'network_admin_notices', [ $this, 'requirements_notice' ] );
 	}
 
 	/**
@@ -128,6 +143,30 @@ class HK_Funeral_GitHub_Updater {
 	}
 
 	/**
+	 * The installed version, from the plugin constant so it is known even
+	 * where get_plugin_data() is not loaded.
+	 *
+	 * @return string Normalised version, or '' if unknown.
+	 */
+	private function get_current_version(): string {
+		if ( defined( 'HK_FS_VERSION' ) ) {
+			return $this->normalize_version( (string) HK_FS_VERSION );
+		}
+
+		return $this->normalize_version( (string) ( $this->get_plugin_data()['Version'] ?? '' ) );
+	}
+
+	/**
+	 * Major version number of a version string ("3.0.0" gives 3).
+	 *
+	 * @param string $version Normalised version.
+	 * @return int
+	 */
+	private function major_version( string $version ): int {
+		return (int) strtok( $version, '.' );
+	}
+
+	/**
 	 * Fetch the latest release info from GitHub with transient caching.
 	 *
 	 * @return object|false Release object or false on failure.
@@ -145,8 +184,16 @@ class HK_Funeral_GitHub_Updater {
 				return false;
 			}
 
-			$this->github_response = $cached;
-			return $this->github_response;
+			if ( is_object( $cached ) ) {
+				// A release cached by an earlier version has no requirements yet: read them now.
+				if ( empty( $cached->hk_requirements_checked ) ) {
+					$this->attach_requirements( $cached );
+					set_transient( self::CACHE_KEY, $cached, $this->cache_duration( $cached ) );
+				}
+
+				$this->github_response = $cached;
+				return $this->github_response;
+			}
 		}
 
 		$request_uri = sprintf(
@@ -192,10 +239,176 @@ class HK_Funeral_GitHub_Updater {
 			return false;
 		}
 
-		set_transient( self::CACHE_KEY, $body, self::CACHE_DURATION * HOUR_IN_SECONDS );
+		// Read what the release needs before anything offers it.
+		$this->attach_requirements( $body );
+
+		// Cache it, for less time when the requirements could not be read.
+		set_transient( self::CACHE_KEY, $body, $this->cache_duration( $body ) );
 		$this->github_response = $body;
 
 		return $this->github_response;
+	}
+
+	/**
+	 * How long to cache a release: the usual 4 hours, or 1 hour when its
+	 * requirements could not be read, so they are tried again sooner.
+	 *
+	 * @param object $release Release info.
+	 * @return int Seconds.
+	 */
+	private function cache_duration( object $release ): int {
+		$hours = empty( $release->hk_requirements_known ) ? self::ERROR_CACHE_DURATION : self::CACHE_DURATION;
+		return $hours * HOUR_IN_SECONDS;
+	}
+
+	/**
+	 * Read the release's requirements and store them on the release object.
+	 *
+	 * Sets hk_requirements_checked (always), hk_requirements_known (whether
+	 * the header was read), hk_requires_php and hk_requires_wp ('' when the
+	 * release names no requirement). The same fields as the 1.4.25 updater,
+	 * which shares this transient.
+	 *
+	 * @param object $release Release info with tag_name.
+	 */
+	private function attach_requirements( object $release ): void {
+		$requirements = $this->fetch_requirements( (string) ( $release->tag_name ?? '' ) );
+
+		$release->hk_requirements_checked = true;
+		$release->hk_requirements_known   = is_array( $requirements );
+		$release->hk_requires_php         = is_array( $requirements ) ? $requirements['requires_php'] : '';
+		$release->hk_requires_wp          = is_array( $requirements ) ? $requirements['requires'] : '';
+	}
+
+	/**
+	 * Fetch the main plugin file at a release tag and read its
+	 * "Requires PHP" and "Requires at least" headers.
+	 *
+	 * @param string $tag Release tag as GitHub names it (e.g. "v3.0.0").
+	 * @return array{requires_php: string, requires: string}|false False if it could not be read.
+	 */
+	private function fetch_requirements( string $tag ) {
+		if ( '' === $tag ) {
+			return false;
+		}
+
+		$url = sprintf(
+			'https://raw.githubusercontent.com/%s/%s/%s/%s',
+			self::GITHUB_USERNAME,
+			self::GITHUB_REPO,
+			rawurlencode( $tag ),
+			self::MAIN_FILE
+		);
+
+		$response = wp_remote_get( $url, [
+			'timeout' => 10,
+			'headers' => [
+				'User-Agent' => 'WordPress/' . get_bloginfo( 'version' ),
+			],
+		] );
+
+		if ( is_wp_error( $response ) ) {
+			self::debug_log( "Could not read the requirements of {$tag}: " . $response->get_error_message() );
+			return false;
+		}
+
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		$body = (string) wp_remote_retrieve_body( $response );
+
+		// Only a real plugin header counts; an error page is not "no requirements".
+		if ( 200 !== $code || false === strpos( $body, 'Plugin Name:' ) ) {
+			self::debug_log( "Could not read the requirements of {$tag} (HTTP {$code})." );
+			return false;
+		}
+
+		$header       = substr( $body, 0, self::HEADER_BYTES );
+		$requires_php = $this->read_header_field( $header, 'Requires PHP' );
+		$requires_wp  = $this->read_header_field( $header, 'Requires at least' );
+
+		// A value that isn't a version number can't be compared: treat it as unreadable.
+		foreach ( [ $requires_php, $requires_wp ] as $value ) {
+			if ( '' !== $value && ! preg_match( '/^\d+(\.\d+)*$/', $value ) ) {
+				self::debug_log( "Unreadable requirement '{$value}' in {$tag}." );
+				return false;
+			}
+		}
+
+		return [
+			'requires_php' => $requires_php,
+			'requires'     => $requires_wp,
+		];
+	}
+
+	/**
+	 * Read one header field from the top of a plugin file, the way
+	 * get_file_data() does.
+	 *
+	 * @param string $header Start of the plugin file.
+	 * @param string $field  Header name, e.g. "Requires PHP".
+	 * @return string Value, or '' if the field is absent.
+	 */
+	private function read_header_field( string $header, string $field ): string {
+		$pattern = '/^(?:[ \t]*<\?php)?[ \t\/*#@]*' . preg_quote( $field, '/' ) . ':(.*)$/mi';
+		if ( ! preg_match( $pattern, $header, $match ) ) {
+			return '';
+		}
+
+		$value = function_exists( '_cleanup_header_comment' )
+			? _cleanup_header_comment( $match[1] )
+			: preg_replace( '/\s*(?:\*\/|\?>).*/', '', $match[1] );
+
+		return trim( (string) $value );
+	}
+
+	/**
+	 * Whether this site's PHP and WordPress meet a release's requirements.
+	 *
+	 * @param object $release Release info with requirements attached.
+	 * @return bool
+	 */
+	private function site_meets_requirements( object $release ): bool {
+		$requires_php = (string) ( $release->hk_requires_php ?? '' );
+		$requires_wp  = (string) ( $release->hk_requires_wp ?? '' );
+
+		return is_php_version_compatible( $requires_php ) && is_wp_version_compatible( $requires_wp );
+	}
+
+	/**
+	 * Whether a newer release can be offered to this site.
+	 *
+	 * With its requirements read: only if the site meets them. Without
+	 * them: only within the installed major version, so a new major that
+	 * may need more is never offered blind.
+	 *
+	 * @param object $release Release info.
+	 * @param string $current Installed version, normalised.
+	 * @param string $latest  Release version, normalised.
+	 * @return bool
+	 */
+	private function can_offer( object $release, string $current, string $latest ): bool {
+		if ( ! empty( $release->hk_requirements_known ) ) {
+			return $this->site_meets_requirements( $release );
+		}
+
+		return $this->major_version( $latest ) <= $this->major_version( $current );
+	}
+
+	/**
+	 * The release's requirement fields for the update transient and the
+	 * plugin info response. Empty when it names none or they are unknown.
+	 *
+	 * @param object $release Release info.
+	 * @return array<string, string>
+	 */
+	private function requirement_fields( object $release ): array {
+		$fields = [];
+		if ( ! empty( $release->hk_requires_php ) ) {
+			$fields['requires_php'] = (string) $release->hk_requires_php;
+		}
+		if ( ! empty( $release->hk_requires_wp ) ) {
+			$fields['requires'] = (string) $release->hk_requires_wp;
+		}
+		return $fields;
 	}
 
 	/**
@@ -227,46 +440,77 @@ class HK_Funeral_GitHub_Updater {
 			return $transient;
 		}
 
-		$plugin_data = $this->get_plugin_data();
-		$repo_info   = $this->get_repository_info();
-
-		if ( ! $repo_info || empty( $plugin_data['Version'] ) ) {
+		$repo_info = $this->get_repository_info();
+		if ( ! $repo_info ) {
 			return $transient;
 		}
 
-		$current = $this->normalize_version( $plugin_data['Version'] );
-		$latest  = $this->normalize_version( $repo_info->tag_name );
+		$plugin_data = $this->get_plugin_data();
+		$current     = $this->get_current_version();
+		if ( '' === $current ) {
+			return $transient;
+		}
+
+		$latest    = $this->normalize_version( (string) $repo_info->tag_name );
+		$is_newer  = version_compare( $latest, $current, '>' );
+		$can_offer = $is_newer && $this->can_offer( $repo_info, $current, $latest );
+
+		self::debug_log( sprintf(
+			'Current %s, latest %s, requires PHP %s, requires WP %s, offered: %s',
+			$current,
+			$latest,
+			! empty( $repo_info->hk_requirements_known ) ? $repo_info->hk_requires_php : 'unknown',
+			! empty( $repo_info->hk_requirements_known ) ? $repo_info->hk_requires_wp : 'unknown',
+			$can_offer ? 'yes' : 'no'
+		) );
 
 		$plugin_entry = [
-			'slug'         => dirname( $this->basename ),
-			'plugin'       => $this->basename,
-			'new_version'  => $latest,
-			'url'          => $plugin_data['PluginURI'] ?? '',
-			'tested'       => get_bloginfo( 'version' ),
-			'requires_php' => $plugin_data['RequiresPHP'] ?? '8.1',
-			'requires'     => $plugin_data['RequiresWP'] ?? '6.6',
-			'package'      => $repo_info->zipball_url,
-			'icons'        => [
+			'slug'        => dirname( $this->basename ),
+			'plugin'      => $this->basename,
+			'new_version' => $latest,
+			'url'         => $plugin_data['PluginURI'] ?? '',
+			'tested'      => get_bloginfo( 'version' ),
+			'package'     => $repo_info->zipball_url,
+			'icons'       => [
 				'1x' => self::ICON_SMALL,
 				'2x' => self::ICON_LARGE,
 			],
 		];
 
-		if ( version_compare( $latest, $current, '>' ) ) {
-			$transient->response[ $this->basename ] = (object) $plugin_entry;
-		} else {
-			unset( $transient->response[ $this->basename ] );
-
-			/*
-			 * Always write our own no_update entry, never only when one is
-			 * missing. WordPress core populates no_update for every plugin it
-			 * checked, and a core entry for a plugin it does not host carries
-			 * none of our metadata, so a guarded write meant the icons, url,
-			 * requires and requires_php never reached the Plugins screen.
-			 */
-			$plugin_entry['package'] = '';
-			$transient->no_update[ $this->basename ] = (object) $plugin_entry;
+		if ( $can_offer ) {
+			$transient->response[ $this->basename ] = (object) array_merge( $plugin_entry, $this->requirement_fields( $repo_info ) );
+			return $transient;
 		}
+
+		unset( $transient->response[ $this->basename ] );
+
+		/*
+		 * Always write our own no_update entry, never only when one is
+		 * missing. WordPress core populates no_update for every plugin it
+		 * checked, and a core entry for a plugin it does not host carries
+		 * none of our metadata, so a guarded write meant the icons, url,
+		 * requires and requires_php never reached the Plugins screen.
+		 *
+		 * A newer release this site can't run is not offered at all: the
+		 * plugin is listed as up to date on its installed version, with the
+		 * installed version's requirements.
+		 */
+		$plugin_entry['package'] = '';
+		if ( $is_newer ) {
+			$plugin_entry['new_version']  = $current;
+			$plugin_entry['requires_php'] = $plugin_data['RequiresPHP'] ?? '8.1';
+			$plugin_entry['requires']     = $plugin_data['RequiresWP'] ?? '6.6';
+		} else {
+			$plugin_entry = array_merge(
+				$plugin_entry,
+				[
+					'requires_php' => $plugin_data['RequiresPHP'] ?? '8.1',
+					'requires'     => $plugin_data['RequiresWP'] ?? '6.6',
+				],
+				$this->requirement_fields( $repo_info )
+			);
+		}
+		$transient->no_update[ $this->basename ] = (object) $plugin_entry;
 
 		return $transient;
 	}
@@ -291,15 +535,16 @@ class HK_Funeral_GitHub_Updater {
 			return $res;
 		}
 
-		$info                = new \stdClass();
-		$info->name          = $plugin_data['Name'] ?? 'HumanKind Funeral Suite';
-		$info->slug          = dirname( $this->basename );
-		$info->version       = $this->normalize_version( $repo_info->tag_name );
-		$info->author        = $plugin_data['AuthorName'] ?? 'HumanKind';
-		$info->homepage      = $plugin_data['PluginURI'] ?? '';
-		$info->tested        = get_bloginfo( 'version' );
-		$info->requires      = $plugin_data['RequiresWP'] ?? '6.6';
-		$info->requires_php  = $plugin_data['RequiresPHP'] ?? '8.1';
+		$info           = new \stdClass();
+		$info->name     = $plugin_data['Name'] ?? 'HumanKind Funeral Suite';
+		$info->slug     = dirname( $this->basename );
+		$info->version  = $this->normalize_version( $repo_info->tag_name );
+		$info->author   = $plugin_data['AuthorName'] ?? 'HumanKind';
+		$info->homepage = $plugin_data['PluginURI'] ?? '';
+		$info->tested   = get_bloginfo( 'version' );
+		foreach ( $this->requirement_fields( $repo_info ) as $key => $value ) {
+			$info->$key = $value;
+		}
 		$info->last_updated  = $repo_info->published_at ?? '';
 		$info->download_link = $repo_info->zipball_url;
 
@@ -314,6 +559,64 @@ class HK_Funeral_GitHub_Updater {
 		];
 
 		return $info;
+	}
+
+	/**
+	 * On the Plugins screen, say quietly why a newer release isn't offered.
+	 *
+	 * Reads the cached release only: no request to GitHub while the screen
+	 * renders. Shown only when the requirements were read and this site
+	 * falls short of them.
+	 */
+	public function requirements_notice(): void {
+		if ( ! function_exists( 'get_current_screen' ) || ! current_user_can( 'update_plugins' ) ) {
+			return;
+		}
+
+		$screen = get_current_screen();
+		if ( ! $screen || ! in_array( $screen->id, [ 'plugins', 'plugins-network' ], true ) ) {
+			return;
+		}
+
+		$release = get_transient( self::CACHE_KEY );
+		if ( ! is_object( $release ) || empty( $release->tag_name ) || empty( $release->hk_requirements_known ) ) {
+			return;
+		}
+
+		$current = $this->get_current_version();
+		$latest  = $this->normalize_version( (string) $release->tag_name );
+		if ( '' === $current || ! version_compare( $latest, $current, '>' ) || $this->site_meets_requirements( $release ) ) {
+			return;
+		}
+
+		$needs = [];
+		$has   = [];
+		if ( ! empty( $release->hk_requires_php ) ) {
+			/* translators: %s: PHP version */
+			$needs[] = sprintf( __( 'PHP %s', 'hk-funeral-suite' ), $release->hk_requires_php );
+			/* translators: %s: PHP version */
+			$has[] = sprintf( __( 'PHP %s', 'hk-funeral-suite' ), PHP_VERSION );
+		}
+		if ( ! empty( $release->hk_requires_wp ) ) {
+			/* translators: %s: WordPress version */
+			$needs[] = sprintf( __( 'WordPress %s', 'hk-funeral-suite' ), $release->hk_requires_wp );
+			/* translators: %s: WordPress version */
+			$has[] = sprintf( __( 'WordPress %s', 'hk-funeral-suite' ), get_bloginfo( 'version' ) );
+		}
+
+		$and = __( ' and ', 'hk-funeral-suite' );
+
+		printf(
+			'<div class="notice notice-info is-dismissible"><p>%s</p></div>',
+			esc_html( sprintf(
+				/* translators: 1: new plugin version, 2: required versions, 3: this site's versions, 4: installed plugin version */
+				__( 'HumanKind Funeral Suite %1$s needs %2$s or later. This site has %3$s, so it stays on %4$s, which keeps working. The update will be offered once this site meets those requirements.', 'hk-funeral-suite' ),
+				$latest,
+				implode( $and, $needs ),
+				implode( $and, $has ),
+				$current
+			) )
+		);
 	}
 
 	/**
