@@ -1198,9 +1198,16 @@ function catalogue_writing( ?bool $set = null ): bool {
  * Sync one catalogue-owned attribute (see get_catalogue_owned_attributes()).
  *
  * Ownership changes only when the sync actually writes: a site value that
- * already matches the catalogue's stays the site's. Every write is read
- * back from the database before the marker changes, and a write that
- * didn't take sets $error, which fails the product.
+ * already matches the catalogue's stays the site's.
+ *
+ * Writing claims first: the marker is written and verified before the
+ * value, and if the value then doesn't save, the marker is put back as it
+ * was. So a value is never stored without its claim, and a failed attempt
+ * leaves the value different from the payload, which the next publish
+ * retries. Clearing deletes the value, then the marker, and checks that
+ * both rows are gone. Every check reads the database directly (see
+ * stored_meta_values()); a write that didn't take sets $error, which
+ * fails the product.
  *
  * @param int         $post_id Post ID.
  * @param string      $type    Catalogue type.
@@ -1222,14 +1229,19 @@ function sync_owned_attribute( int $post_id, string $type, string $key, string $
 			if ( ! $from_us && ! in_array( $type, get_locked_types(), true ) ) {
 				return false; // Entered on the site: not the catalogue's to clear.
 			}
-			if ( '' !== $current || metadata_exists( 'post', $post_id, $meta_key ) ) {
-				delete_post_meta( $post_id, $meta_key );
-				if ( '' !== stored_post_meta( $post_id, $meta_key ) ) {
-					$error = sprintf( '%s_clear_failed: the product\'s %s could not be removed', $key, $key );
-					return false; // The marker stays, so a retry clears it.
-				}
+
+			// The value first: if it can't be removed, the marker stays,
+			// so a retry still treats it as the catalogue's to clear.
+			delete_post_meta( $post_id, $meta_key );
+			if ( [] !== stored_meta_values( $post_id, $meta_key ) ) {
+				$error = sprintf( '%s_clear_failed: the product\'s %s could not be removed', $key, $key );
+				return false;
 			}
 			delete_post_meta( $post_id, $source_key );
+			if ( [] !== stored_meta_values( $post_id, $source_key ) ) {
+				$error = sprintf( '%s_clear_failed: the product\'s %s was removed but its catalogue mark was not', $key, $key );
+				return '' !== $current;
+			}
 			return '' !== $current;
 		}
 
@@ -1237,16 +1249,26 @@ function sync_owned_attribute( int $post_id, string $type, string $key, string $
 			return false; // Already this value: ownership stays as it is.
 		}
 
-		update_post_meta( $post_id, $meta_key, wp_slash( $value ) );
-		if ( stored_post_meta( $post_id, $meta_key ) !== $value ) {
-			$error = sprintf( '%s_write_failed: the product\'s %s could not be saved', $key, $key );
-			return false; // Ownership unchanged: the old value is still there.
-		}
+		// Claim first, so the value is never stored without its claim.
 		if ( ! $from_us ) {
 			update_post_meta( $post_id, $source_key, 'catalogue' );
-			if ( 'catalogue' !== stored_post_meta( $post_id, $source_key ) ) {
-				$error = sprintf( '%s_write_failed: the product\'s %s was saved but not marked as the catalogue\'s', $key, $key );
+			if ( [ 'catalogue' ] !== stored_meta_values( $post_id, $source_key ) ) {
+				$error = sprintf( '%s_write_failed: the product\'s %s could not be marked as the catalogue\'s', $key, $key );
+				return false;
 			}
+		}
+
+		update_post_meta( $post_id, $meta_key, wp_slash( $value ) );
+		if ( stored_meta_values( $post_id, $meta_key ) !== [ $value ] ) {
+			$error = sprintf( '%s_write_failed: the product\'s %s could not be saved', $key, $key );
+			if ( ! $from_us ) {
+				// Give the old value back to the site, as it was.
+				delete_post_meta( $post_id, $source_key );
+				if ( [] !== stored_meta_values( $post_id, $source_key ) ) {
+					$error .= ', and its catalogue mark could not be undone';
+				}
+			}
+			return false;
 		}
 		return true;
 	} finally {
@@ -1255,17 +1277,19 @@ function sync_owned_attribute( int $post_id, string $type, string $key, string $
 }
 
 /**
- * A post meta value read from the database, not the object cache: a
- * failed write can leave the cache holding the value that was meant to
- * be stored.
+ * The stored values of a post meta key, read straight from the database
+ * (not the object cache, which a failed write can leave holding the value
+ * that was meant to be stored).
  *
  * @param int    $post_id  Post ID.
  * @param string $meta_key Meta key.
- * @return string
+ * @return string[]|null Values, [] when there is no row, or null when the read failed.
  */
-function stored_post_meta( int $post_id, string $meta_key ): string {
+function stored_meta_values( int $post_id, string $meta_key ): ?array {
+	global $wpdb;
+	$values = $wpdb->get_col( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s ORDER BY meta_id", $post_id, $meta_key ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Verifying a write: must not come from the cache.
 	wp_cache_delete( $post_id, 'post_meta' );
-	return (string) get_post_meta( $post_id, $meta_key, true );
+	return '' === $wpdb->last_error ? array_map( 'strval', $values ) : null;
 }
 
 /**
@@ -1500,8 +1524,17 @@ function sync_category( int $post_id, string $type, $category, ?string &$error =
 			$error = sprintf( 'category_rename_failed: category "%s" could not be renamed: %s', $name, $renamed->get_error_message() );
 			return $changed;
 		}
-		if ( $renamed ) {
+		if ( false !== $renamed ) {
 			$changed = true;
+			// Renaming a legacy shared term splits it, and the term gets a
+			// new ID without the stamp.
+			if ( $renamed !== $term_id ) {
+				$term_id = $renamed;
+				if ( ! stamp_term( $term_id, $master_id ) ) {
+					$error = sprintf( 'category_stamp_failed: category "%s" could not be linked to the catalogue', $name );
+					return true;
+				}
+			}
 		}
 	} else {
 		// Adopt an unstamped site term that already carries this name,
@@ -1520,6 +1553,9 @@ function sync_category( int $post_id, string $type, $category, ?string &$error =
 					$error = sprintf( 'category_rename_failed: category "%s" could not be renamed: %s', $name, $renamed->get_error_message() );
 					return $changed;
 				}
+				if ( false !== $renamed ) {
+					$term_id = $renamed; // A split shared term has a new ID.
+				}
 			}
 		} else {
 			$inserted = insert_category_term( $taxonomy, $name );
@@ -1529,9 +1565,7 @@ function sync_category( int $post_id, string $type, $category, ?string &$error =
 			}
 			$term_id = $inserted;
 		}
-		update_term_meta( $term_id, '_hk_fs_master_category_id', $master_id );
-		wp_cache_delete( $term_id, 'term_meta' );
-		if ( get_term_meta( $term_id, '_hk_fs_master_category_id', true ) !== $master_id ) {
+		if ( ! stamp_term( $term_id, $master_id ) ) {
 			// Unstamped, a later publish would fall back to name matching.
 			$error = sprintf( 'category_stamp_failed: category "%s" could not be linked to the catalogue', $name );
 			return true; // A new or renamed term may already be on the site.
@@ -1574,10 +1608,16 @@ function object_term_ids( int $post_id, string $taxonomy ): array {
  * "Wood &amp; Bamboo". The slug is kept: wp_update_term() only changes
  * it when one is passed.
  *
+ * wp_update_term() returns IDs even when its database update failed, and
+ * renaming a legacy shared term splits it under a new ID. So the stored
+ * name is read straight from the database under the ID it returned (the
+ * term cache can be stale, for example while cache invalidation is
+ * suspended), and that ID is returned for stamping and assignment.
+ *
  * @param \WP_Term $term     Existing term.
  * @param string   $name     Master name.
  * @param string   $taxonomy Taxonomy.
- * @return bool|\WP_Error Whether the term was renamed, or why it couldn't be.
+ * @return int|false|\WP_Error The term's ID after the rename, false when no rename was needed, or why it failed.
  */
 function rename_term_if_needed( \WP_Term $term, string $name, string $taxonomy ) {
 	$stored = decode_text( $term->name );
@@ -1589,14 +1629,31 @@ function rename_term_if_needed( \WP_Term $term, string $name, string $taxonomy )
 		return $updated;
 	}
 
-	// wp_update_term() returns the IDs even when its database update
-	// failed, so check the name that was stored.
-	clean_term_cache( (int) $term->term_id, $taxonomy );
-	$after = get_term( (int) $term->term_id, $taxonomy );
-	if ( ! $after instanceof \WP_Term || decode_text( db_term_name( $name, (int) $term->term_id, $taxonomy ) ) !== decode_text( $after->name ) ) {
+	$term_id = (int) ( $updated['term_id'] ?? 0 );
+	global $wpdb;
+	$saved = $term_id ? $wpdb->get_var( $wpdb->prepare( "SELECT name FROM {$wpdb->terms} WHERE term_id = %d", $term_id ) ) : null; // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Verifying a write: must not come from the cache.
+	if ( null === $saved || '' !== $wpdb->last_error || decode_text( db_term_name( $name, $term_id, $taxonomy ) ) !== decode_text( (string) $saved ) ) {
 		return new \WP_Error( 'rename_not_stored', 'the new name was not saved' );
 	}
-	return true;
+	clean_term_cache( $term_id, $taxonomy );
+	return $term_id;
+}
+
+/**
+ * Stamp a term with its master category ID, and confirm the stamp was
+ * stored by reading the database directly.
+ *
+ * @param int    $term_id   Term ID.
+ * @param string $master_id Master category ID.
+ * @return bool Whether the term now carries exactly this stamp.
+ */
+function stamp_term( int $term_id, string $master_id ): bool {
+	update_term_meta( $term_id, '_hk_fs_master_category_id', $master_id );
+
+	global $wpdb;
+	$stamps = $wpdb->get_col( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->termmeta} WHERE term_id = %d AND meta_key = '_hk_fs_master_category_id'", $term_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Verifying a write: must not come from the cache.
+	wp_cache_delete( $term_id, 'term_meta' );
+	return '' === $wpdb->last_error && [ $master_id ] === $stamps;
 }
 
 /**
