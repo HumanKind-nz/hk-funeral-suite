@@ -1491,6 +1491,9 @@ $hk_fs_construction = static fn( int $post_id, string $type ): string => (string
 $hk_fs_has_row      = static fn( int $post_id, string $type ): bool => metadata_exists( 'post', $post_id, "_hk_fs_{$type}_construction" );
 
 // Construction round trip: attributes.construction in, meta.construction out.
+$hk_fs_source = static fn( int $post_id, string $type ): string => (string) get_post_meta( $post_id, "_hk_fs_{$type}_construction_source", true );
+$hk_fs_result = static fn( array $r, array $product ): string => (string) ( hk_fs_test_result_for( $r['data'], $product['master_id'] )['result'] ?? '' );
+
 $hk_fs_rc8 = [
 	'K40' => $hk_fs_rc8_product( 40, 'casket', null, [ 'construction' => 'Solid wood', 'colour' => 'Red' ] ),
 	'U41' => $hk_fs_rc8_product( 41, 'urn', null, [ 'construction' => 'Ceramic' ] ),
@@ -1499,6 +1502,7 @@ $hk_fs_r   = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000050'
 $hk_fs_k40 = hk_fs_test_post_id_for( $hk_fs_rc8['K40'] );
 $hk_fs_u41 = hk_fs_test_post_id_for( $hk_fs_rc8['U41'] );
 hk_fs_test_check( 'construction stored on the casket and the urn', 'Solid wood' === $hk_fs_construction( $hk_fs_k40, 'casket' ) && 'Ceramic' === $hk_fs_construction( $hk_fs_u41, 'urn' ), [ $hk_fs_construction( $hk_fs_k40, 'casket' ), $hk_fs_construction( $hk_fs_u41, 'urn' ) ] );
+hk_fs_test_check( 'and marked as the catalogue\'s', 'catalogue' === $hk_fs_source( $hk_fs_k40, 'casket' ) && 'catalogue' === $hk_fs_source( $hk_fs_u41, 'urn' ) );
 hk_fs_test_check( 'an attribute the site does not register is ignored', ! metadata_exists( 'post', $hk_fs_k40, '_hk_fs_casket_colour' ) );
 
 $hk_fs_response = hk_fs_test_request( 'GET', '/hk-fs-catalogue/v1/state', null, [ 'query' => [ 'types' => 'casket,urn' ] ] );
@@ -1508,24 +1512,31 @@ foreach ( [ 'casket', 'urn' ] as $hk_fs_type ) {
 		$hk_fs_exported[ (int) $hk_fs_product['post_id'] ] = $hk_fs_product;
 	}
 }
-hk_fs_test_check( '/state exports meta.construction', 'Solid wood' === ( $hk_fs_exported[ $hk_fs_k40 ]['meta']['construction'] ?? null ) && 'Ceramic' === ( $hk_fs_exported[ $hk_fs_u41 ]['meta']['construction'] ?? null ), [ $hk_fs_exported[ $hk_fs_k40 ]['meta'] ?? null, $hk_fs_exported[ $hk_fs_u41 ]['meta'] ?? null ] );
+hk_fs_test_check( '/state exports meta.construction (and not the marker)', 'Solid wood' === ( $hk_fs_exported[ $hk_fs_k40 ]['meta']['construction'] ?? null ) && 'Ceramic' === ( $hk_fs_exported[ $hk_fs_u41 ]['meta']['construction'] ?? null ) && ! array_key_exists( 'construction_source', $hk_fs_exported[ $hk_fs_k40 ]['meta'] ?? [] ), [ $hk_fs_exported[ $hk_fs_k40 ]['meta'] ?? null, $hk_fs_exported[ $hk_fs_u41 ]['meta'] ?? null ] );
 
 $hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000051' );
 hk_fs_test_check( 'replay: both unchanged', 2 === ( $hk_fs_r['data']['counts']['unchanged'] ?? null ), $hk_fs_r['data']['counts'] ?? null );
 
 $hk_fs_rc8['K40']['attributes'] = [ 'construction' => '<b>Veneer</b>' ];
 $hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000052' );
-hk_fs_test_check( 'a changed value updates the product, tags stripped', 'updated' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_rc8['K40']['master_id'] )['result'] ?? '' ) && 'Veneer' === $hk_fs_construction( $hk_fs_k40, 'casket' ) );
+hk_fs_test_check( 'a changed value updates the product, tags stripped', 'updated' === $hk_fs_result( $hk_fs_r, $hk_fs_rc8['K40'] ) && 'Veneer' === $hk_fs_construction( $hk_fs_k40, 'casket' ) );
 
+$hk_fs_rc8['K40']['attributes'] = [ 'construction' => 'Oak\\Pine \\"veneer\\"' ];
+$hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000063' );
+hk_fs_test_check( 'a value with backslashes is stored exactly', 'Oak\\Pine \\"veneer\\"' === $hk_fs_construction( $hk_fs_k40, 'casket' ), $hk_fs_construction( $hk_fs_k40, 'casket' ) );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000064' );
+hk_fs_test_check( 'and its replay is unchanged', 'unchanged' === $hk_fs_result( $hk_fs_r, $hk_fs_rc8['K40'] ) );
+
+// Catalogue-owned (unlocked): an explicit "" clears it, and so does leaving it out.
 $hk_fs_rc8['K40']['attributes'] = [ 'construction' => '' ];
 $hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000053' );
-hk_fs_test_check( 'an empty value clears it (updated, no meta row left)', 'updated' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_rc8['K40']['master_id'] )['result'] ?? '' ) && '' === $hk_fs_construction( $hk_fs_k40, 'casket' ) && ! $hk_fs_has_row( $hk_fs_k40, 'casket' ) );
+hk_fs_test_check( 'catalogue-set, unlocked: an empty value clears it (updated, value and marker gone)', 'updated' === $hk_fs_result( $hk_fs_r, $hk_fs_rc8['K40'] ) && '' === $hk_fs_construction( $hk_fs_k40, 'casket' ) && ! $hk_fs_has_row( $hk_fs_k40, 'casket' ) && '' === $hk_fs_source( $hk_fs_k40, 'casket' ) );
 $hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000054' );
-hk_fs_test_check( 'replay of the empty value: unchanged', 'unchanged' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_rc8['K40']['master_id'] )['result'] ?? '' ) );
+hk_fs_test_check( 'replay of the empty value: unchanged', 'unchanged' === $hk_fs_result( $hk_fs_r, $hk_fs_rc8['K40'] ) );
 
 $hk_fs_rc8['U41']['attributes'] = [];
 $hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000055' );
-hk_fs_test_check( 'construction left out of the payload clears it too (the catalogue drops blank attributes)', 'updated' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_rc8['U41']['master_id'] )['result'] ?? '' ) && '' === $hk_fs_construction( $hk_fs_u41, 'urn' ) && ! $hk_fs_has_row( $hk_fs_u41, 'urn' ) );
+hk_fs_test_check( 'catalogue-set, unlocked: left out of the payload clears it too', 'updated' === $hk_fs_result( $hk_fs_r, $hk_fs_rc8['U41'] ) && '' === $hk_fs_construction( $hk_fs_u41, 'urn' ) && ! $hk_fs_has_row( $hk_fs_u41, 'urn' ) && '' === $hk_fs_source( $hk_fs_u41, 'urn' ) );
 $hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000056' );
 hk_fs_test_check( 'replay with it still left out: unchanged', 2 === ( $hk_fs_r['data']['counts']['unchanged'] ?? null ), $hk_fs_r['data']['counts'] ?? null );
 $hk_fs_response = hk_fs_test_request( 'GET', '/hk-fs-catalogue/v1/state', null, [ 'query' => [ 'types' => 'urn' ] ] );
@@ -1537,23 +1548,52 @@ foreach ( $hk_fs_response->get_data()['types']['urn']['products'] ?? [] as $hk_f
 }
 hk_fs_test_check( '/state exports a cleared construction as ""', is_array( $hk_fs_u41_meta ) && '' === ( $hk_fs_u41_meta['construction'] ?? null ), $hk_fs_u41_meta );
 
+// Entered on the site (unlocked): never erased by a payload without it.
+wp_set_current_user( $hk_fs_state['admin_id'] );
+$hk_fs_rest_edit = static function ( string $type, int $post_id, string $value ): int {
+	$request = new \WP_REST_Request( 'POST', "/wp/v2/hk_fs_{$type}/{$post_id}" );
+	$request->set_header( 'Content-Type', 'application/json' );
+	$request->set_body( (string) wp_json_encode( [ 'meta' => [ "_hk_fs_{$type}_construction" => $value ] ] ) );
+	return rest_do_request( $request )->get_status();
+};
+$hk_fs_rc8['K40']['attributes'] = [ 'construction' => 'Solid wood' ];
+$hk_fs_rc8['U41']['attributes'] = [ 'construction' => 'Ceramic' ];
+hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000065' ); // both catalogue-set again
+$hk_fs_edits = [ $hk_fs_rest_edit( 'casket', $hk_fs_k40, 'Pine' ), $hk_fs_rest_edit( 'urn', $hk_fs_u41, 'Pine' ) ];
+hk_fs_test_check( 'unlocked: editing a catalogue value on the site saves it and drops the marker', [ 200, 200 ] === $hk_fs_edits && 'Pine' === $hk_fs_construction( $hk_fs_k40, 'casket' ) && 'Pine' === $hk_fs_construction( $hk_fs_u41, 'urn' ) && '' === $hk_fs_source( $hk_fs_k40, 'casket' ) && '' === $hk_fs_source( $hk_fs_u41, 'urn' ), $hk_fs_edits );
+wp_set_current_user( 0 );
+$hk_fs_rc8['K40']['attributes'] = [];
+$hk_fs_rc8['U41']['attributes'] = [ 'construction' => '' ];
+$hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000066' );
+hk_fs_test_check( 'unlocked: republished without construction (casket) or with "" (urn), the site\'s "Pine" survives on both', 'Pine' === $hk_fs_construction( $hk_fs_k40, 'casket' ) && 'Pine' === $hk_fs_construction( $hk_fs_u41, 'urn' ) && 'unchanged' === $hk_fs_result( $hk_fs_r, $hk_fs_rc8['K40'] ) && 'unchanged' === $hk_fs_result( $hk_fs_r, $hk_fs_rc8['U41'] ), [ $hk_fs_construction( $hk_fs_k40, 'casket' ), $hk_fs_construction( $hk_fs_u41, 'urn' ) ] );
+$hk_fs_k44_product = $hk_fs_rc8_product( 44, 'casket', null, [] );
+hk_fs_test_sync( array_merge( $hk_fs_rc8, [ 'K44' => $hk_fs_k44_product ] ), 'a0000000-0000-4000-b000-000000000067' );
+$hk_fs_k44 = hk_fs_test_post_id_for( $hk_fs_k44_product );
+update_post_meta( $hk_fs_k44, '_hk_fs_casket_construction', 'Willow' ); // entered on the site, never by the catalogue
+hk_fs_test_sync( array_merge( $hk_fs_rc8, [ 'K44' => $hk_fs_k44_product ] ), 'a0000000-0000-4000-b000-000000000068' );
+hk_fs_test_check( 'unlocked: a value only ever entered on the site survives a payload without it', 'Willow' === $hk_fs_construction( $hk_fs_k44, 'casket' ) );
+$hk_fs_rc8['K44'] = $hk_fs_k44_product;
+
+// Locked: the catalogue is the only write path, so leaving it out clears even a site value.
+update_option( 'hk_fs_catalogue_managed_types', [ 'casket' ] );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000069' );
+hk_fs_test_check( 'locked: a payload without construction clears a value entered on the site', '' === $hk_fs_construction( $hk_fs_k40, 'casket' ) && '' === $hk_fs_construction( $hk_fs_k44, 'casket' ) && 'updated' === $hk_fs_result( $hk_fs_r, $hk_fs_rc8['K44'] ), [ $hk_fs_construction( $hk_fs_k40, 'casket' ), $hk_fs_construction( $hk_fs_k44, 'casket' ) ] );
+hk_fs_test_check( 'locked: the unlocked urn keeps its site value', 'Pine' === $hk_fs_construction( $hk_fs_u41, 'urn' ) );
+
 // Editing it locally: refused when the type is catalogue-locked, saved when it isn't.
 $hk_fs_rc8['K40']['attributes'] = [ 'construction' => 'Solid wood' ];
 hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000057' );
 wp_set_current_user( $hk_fs_state['admin_id'] );
-$hk_fs_rest_edit = static function ( int $post_id, string $value ): int {
-	$request = new \WP_REST_Request( 'POST', '/wp/v2/hk_fs_casket/' . $post_id );
-	$request->set_header( 'Content-Type', 'application/json' );
-	$request->set_body( (string) wp_json_encode( [ 'meta' => [ '_hk_fs_casket_construction' => $value ] ] ) );
-	return rest_do_request( $request )->get_status();
-};
-update_option( 'hk_fs_catalogue_managed_types', [ 'casket' ] );
-$hk_fs_status = $hk_fs_rest_edit( $hk_fs_k40, 'Pine' );
-hk_fs_test_check( 'locked: an administrator\'s REST edit is refused and the value is unchanged', 403 === $hk_fs_status && 'Solid wood' === $hk_fs_construction( $hk_fs_k40, 'casket' ), [ $hk_fs_status, $hk_fs_construction( $hk_fs_k40, 'casket' ) ] );
+$hk_fs_status = $hk_fs_rest_edit( 'casket', $hk_fs_k40, 'Pine' );
+hk_fs_test_check( 'locked: an administrator\'s REST edit is refused and the value is unchanged', 403 === $hk_fs_status && 'Solid wood' === $hk_fs_construction( $hk_fs_k40, 'casket' ) && 'catalogue' === $hk_fs_source( $hk_fs_k40, 'casket' ), [ $hk_fs_status, $hk_fs_construction( $hk_fs_k40, 'casket' ) ] );
 update_option( 'hk_fs_catalogue_managed_types', [] );
-$hk_fs_status = $hk_fs_rest_edit( $hk_fs_k40, 'Pine' );
+$hk_fs_status = $hk_fs_rest_edit( 'casket', $hk_fs_k40, 'Pine' );
 hk_fs_test_check( 'unlocked: the same edit is saved', 200 === $hk_fs_status && 'Pine' === $hk_fs_construction( $hk_fs_k40, 'casket' ), [ $hk_fs_status, $hk_fs_construction( $hk_fs_k40, 'casket' ) ] );
 wp_set_current_user( 0 );
+foreach ( [ 'K40', 'U41', 'K44' ] as $hk_fs_key ) {
+	$hk_fs_rc8[ $hk_fs_key ]['attributes'] = [];
+}
+hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000070' ); // settle before the category checks
 
 // A location's own category (a new master ID) adopts the site's existing,
 // unstamped term of the same name: no new term, and its slug and URL stay.
@@ -1574,7 +1614,7 @@ hk_fs_test_check( 'no new term created', (int) wp_count_terms( [ 'taxonomy' => '
 hk_fs_test_check( 'its custom slug and its URL are kept', 'modern-caskets' === $hk_fs_modern->slug && get_term_link( $hk_fs_modern_id, 'hk_fs_casket_category' ) === $hk_fs_modern_link, [ $hk_fs_modern->slug, $hk_fs_modern_link ] );
 hk_fs_test_check( 'and it is stamped with the location category ID', hk_fs_test_cid( 40 ) === get_term_meta( $hk_fs_modern_id, '_hk_fs_master_category_id', true ) );
 $hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000059' );
-hk_fs_test_check( 'replay: all unchanged', 3 === ( $hk_fs_r['data']['counts']['unchanged'] ?? null ), $hk_fs_r['data']['counts'] ?? null );
+hk_fs_test_check( 'replay: all unchanged', 4 === ( $hk_fs_r['data']['counts']['unchanged'] ?? null ), $hk_fs_r['data']['counts'] ?? null );
 
 // A product that had two terms in the category taxonomy ends with exactly
 // the one published. The other term stays on the site.
@@ -1596,7 +1636,71 @@ $hk_fs_k43_terms = array_map( 'intval', wp_get_object_terms( $hk_fs_k43, 'hk_fs_
 hk_fs_test_check( 'after publishing one category: exactly that term', [ $hk_fs_diff_id ] === $hk_fs_k43_terms && 'updated' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_rc8['K43']['master_id'] )['result'] ?? '' ), $hk_fs_k43_terms );
 hk_fs_test_check( 'the other term still exists on the site', get_term( $hk_fs_trad_id, 'hk_fs_casket_category' ) instanceof \WP_Term );
 $hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000062' );
-hk_fs_test_check( 'replay: all unchanged', 4 === ( $hk_fs_r['data']['counts']['unchanged'] ?? null ), $hk_fs_r['data']['counts'] ?? null );
+hk_fs_test_check( 'replay: all unchanged', 5 === ( $hk_fs_r['data']['counts']['unchanged'] ?? null ), $hk_fs_r['data']['counts'] ?? null );
+hk_fs_test_flush_purges();
+
+// A category that can't be written fails that product, with a readable
+// error, so the publish reports partial and can be retried.
+$hk_fs_k46       = [ 'K46' => $hk_fs_rc8_product( 46, 'casket', [ 'master_id' => hk_fs_test_cid( 42 ), 'name' => 'Forced Insert', 'sort_order' => 10 ], [] ) ];
+$hk_fs_category_of = static fn( int $post_id ): array => array_map( static fn( $t ) => \HKFuneralSuite\CatalogueSync\decode_text( $t->name ), wp_get_object_terms( $post_id, 'hk_fs_casket_category' ) );
+$hk_fs_fail_tr   = static function ( string $verb ) {
+	return static function ( string $query ) use ( $verb ): string {
+		global $wpdb;
+		$pattern = 'INSERT' === $verb ? '/^\s*INSERT INTO `?' . preg_quote( $wpdb->term_relationships, '/' ) . '`?\s/i' : '/^\s*DELETE FROM `?' . preg_quote( $wpdb->term_relationships, '/' ) . '`?\s/i';
+		return preg_match( $pattern, $query ) ? str_replace( $wpdb->term_relationships, $wpdb->term_relationships . '_hkfs_missing', $query ) : $query;
+	};
+};
+
+$hk_fs_fail_insert = static fn( $term, $taxonomy ) => 'Forced Insert' === $term ? new \WP_Error( 'hkfs_forced', 'forced insert failure' ) : $term;
+add_filter( 'pre_insert_term', $hk_fs_fail_insert, 10, 2 );
+$hk_fs_r   = hk_fs_test_sync( $hk_fs_k46, 'a0000000-0000-4000-b000-000000000071' );
+remove_filter( 'pre_insert_term', $hk_fs_fail_insert, 10 );
+$hk_fs_e   = hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_k46['K46']['master_id'] );
+$hk_fs_k46_id = hk_fs_test_post_id_for( $hk_fs_k46['K46'] );
+hk_fs_test_check( 'term insert fails: the product is an error, named and explained', 'error' === ( $hk_fs_e['result'] ?? '' ) && str_starts_with( (string) ( $hk_fs_e['error'] ?? '' ), 'category_insert_failed: category "Forced Insert" could not be created: forced insert failure' ) && 1 === ( $hk_fs_r['data']['counts']['errors'] ?? null ), $hk_fs_e );
+hk_fs_test_check( 'its other data is still saved (post, price), with no category', $hk_fs_k46_id > 0 && (int) ( $hk_fs_e['post_id'] ?? 0 ) === $hk_fs_k46_id && '2046' === get_post_meta( $hk_fs_k46_id, '_hk_fs_casket_price', true ) && [] === $hk_fs_category_of( $hk_fs_k46_id ) );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k46, 'a0000000-0000-4000-b000-000000000072' );
+hk_fs_test_check( 'retry: updated, category in place', 'updated' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_k46['K46']['master_id'] )['result'] ?? '' ) && [ 'Forced Insert' ] === $hk_fs_category_of( $hk_fs_k46_id ) && 0 === ( $hk_fs_r['data']['counts']['errors'] ?? null ) );
+
+$hk_fs_k46['K46']['category']['name'] = 'Renamed Category';
+$hk_fs_fail_rename = static fn( $value ) => 'Renamed Category' === $value ? '' : $value;
+add_filter( 'pre_term_name', $hk_fs_fail_rename );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k46, 'a0000000-0000-4000-b000-000000000073' );
+remove_filter( 'pre_term_name', $hk_fs_fail_rename );
+$hk_fs_e = hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_k46['K46']['master_id'] );
+hk_fs_test_check( 'term rename fails: the product is an error', 'error' === ( $hk_fs_e['result'] ?? '' ) && str_starts_with( (string) ( $hk_fs_e['error'] ?? '' ), 'category_rename_failed: category "Renamed Category" could not be renamed:' ) && [ 'Forced Insert' ] === $hk_fs_category_of( $hk_fs_k46_id ), $hk_fs_e );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k46, 'a0000000-0000-4000-b000-000000000074' );
+hk_fs_test_check( 'retry: updated, term renamed', 'updated' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_k46['K46']['master_id'] )['result'] ?? '' ) && [ 'Renamed Category' ] === $hk_fs_category_of( $hk_fs_k46_id ) );
+
+global $wpdb;
+$hk_fs_k46['K46']['category'] = [ 'master_id' => hk_fs_test_cid( 43 ), 'name' => 'Assigned Category', 'sort_order' => 20 ];
+$hk_fs_filter = $hk_fs_fail_tr( 'INSERT' );
+$wpdb->suppress_errors( true );
+add_filter( 'query', $hk_fs_filter );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k46, 'a0000000-0000-4000-b000-000000000075' );
+remove_filter( 'query', $hk_fs_filter );
+$wpdb->suppress_errors( false );
+$hk_fs_e = hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_k46['K46']['master_id'] );
+// WordPress drops the old relationship and the failed insert comes back
+// without an error, so only reading the terms back catches it.
+hk_fs_test_check( 'assigning the term fails (silently in WordPress): still caught, the product is an error', 'error' === ( $hk_fs_e['result'] ?? '' ) && str_starts_with( (string) ( $hk_fs_e['error'] ?? '' ), 'category_assign_failed: category "Assigned Category" could not be given to the product' ) && [ 'Assigned Category' ] !== $hk_fs_category_of( $hk_fs_k46_id ), [ $hk_fs_e, $hk_fs_category_of( $hk_fs_k46_id ) ] );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k46, 'a0000000-0000-4000-b000-000000000076' );
+hk_fs_test_check( 'retry: updated, new category assigned', 'updated' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_k46['K46']['master_id'] )['result'] ?? '' ) && [ 'Assigned Category' ] === $hk_fs_category_of( $hk_fs_k46_id ) );
+
+$hk_fs_k46['K46']['category'] = null;
+$hk_fs_filter = $hk_fs_fail_tr( 'DELETE' );
+$wpdb->suppress_errors( true );
+add_filter( 'query', $hk_fs_filter );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k46, 'a0000000-0000-4000-b000-000000000077' );
+remove_filter( 'query', $hk_fs_filter );
+$wpdb->suppress_errors( false );
+wp_cache_delete( $hk_fs_k46_id, 'hk_fs_casket_category_relationships' );
+$hk_fs_e = hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_k46['K46']['master_id'] );
+hk_fs_test_check( 'clearing the category fails silently in WordPress: still caught, the product is an error', 'error' === ( $hk_fs_e['result'] ?? '' ) && str_starts_with( (string) ( $hk_fs_e['error'] ?? '' ), 'category_clear_failed:' ) && [ 'Assigned Category' ] === $hk_fs_category_of( $hk_fs_k46_id ), [ $hk_fs_e, $hk_fs_category_of( $hk_fs_k46_id ) ] );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k46, 'a0000000-0000-4000-b000-000000000078' );
+hk_fs_test_check( 'retry: updated, category cleared', 'updated' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_k46['K46']['master_id'] )['result'] ?? '' ) && [] === $hk_fs_category_of( $hk_fs_k46_id ) );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k46, 'a0000000-0000-4000-b000-000000000079' );
+hk_fs_test_check( 'replay: unchanged, no errors', 'unchanged' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_k46['K46']['master_id'] )['result'] ?? '' ) && 0 === ( $hk_fs_r['data']['counts']['errors'] ?? null ) );
 hk_fs_test_flush_purges();
 
 // ── 14. Uninstall ───────────────────────────────────────────────────────────

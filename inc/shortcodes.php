@@ -114,13 +114,17 @@ function custom_field( $atts ): string {
 	}
 
 	$value = get_post_meta( $post_id, $atts['key'], true );
+	$value = is_scalar( $value ) ? (string) $value : '';
 
-	if ( empty( $value ) && '' !== $atts['fallback'] ) {
-		return $atts['fallback'];
-	}
-
-	if ( 'true' === strtolower( (string) $atts['hide_empty'] ) && '' === trim( (string) $value ) ) {
-		return '';
+	// One emptiness rule for fallback and hide_empty: "0" is a value,
+	// whitespace is not.
+	if ( '' === trim( $value ) ) {
+		if ( '' !== $atts['fallback'] ) {
+			return $atts['fallback'];
+		}
+		if ( 'true' === strtolower( (string) $atts['hide_empty'] ) ) {
+			return '';
+		}
 	}
 
 	if ( ! empty( $atts['format'] ) && ! empty( $value ) && strtotime( $value ) ) {
@@ -129,6 +133,13 @@ function custom_field( $atts ): string {
 
 	if ( 'true' === strtolower( $atts['strip_tags'] ) ) {
 		$value = wp_strip_all_tags( $value );
+	}
+
+	// Construction is plain text from the catalogue or the editor: always
+	// escaped, in both the wrapped and the raw output. Other keys print as
+	// they always have.
+	if ( is_plain_text_key( (string) $atts['key'] ) ) {
+		$value = esc_html( $value );
 	}
 
 	if ( 'true' === strtolower( $atts['raw'] ) ) {
@@ -145,6 +156,17 @@ function custom_field( $atts ): string {
 	}
 	$output .= '</span>';
 	return $output;
+}
+
+/**
+ * Meta keys [hk_custom_field] always prints as escaped plain text: the
+ * construction of caskets and urns.
+ *
+ * @param string $key Meta key.
+ * @return bool
+ */
+function is_plain_text_key( string $key ): bool {
+	return in_array( $key, [ '_hk_fs_casket_construction', '_hk_fs_urn_construction' ], true );
 }
 
 /**

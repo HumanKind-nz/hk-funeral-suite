@@ -117,7 +117,7 @@ The `[hk_custom_field]` shortcode provides a flexible way to display any custom 
 - **format** (optional): Date format string for date values.
 - **before** (optional): Content to display before the value (only if value exists).
 - **after** (optional): Content to display after the value (only if value exists).
-- **fallback** (optional): Content to display if the custom field is empty.
+- **fallback** (optional): Content to display if the custom field is empty (nothing, or only whitespace; "0" counts as a value).
 - **raw** (optional): Set to "true" to return raw value without wrapper spans (default: false).
 - **strip_tags** (optional): Set to "true" to strip HTML tags (default: false).
 - **hide_empty** (optional): Set to "true" to print nothing at all when the field is empty and there's no fallback: no wrapper, and no `before` or `after` text (default: false).
@@ -180,7 +180,7 @@ For a line that should only appear when the product has a value, such as a caske
 ```html
 [hk_custom_field key="_hk_fs_casket_construction" hide_empty="true"]
 ```
-Use `_hk_fs_urn_construction` for urns. On sites connected to the HumanKind catalogue, construction comes from the catalogue.
+Use `_hk_fs_urn_construction` for urns. On sites connected to the HumanKind catalogue, construction comes from the catalogue. Construction always prints as plain text, escaped, even with `raw="true"`.
 
 ### Fetch Value from a Specific Post
 

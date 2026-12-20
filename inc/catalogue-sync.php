@@ -129,6 +129,12 @@ function bootstrap(): void {
 	add_filter( 'map_meta_cap', __NAMESPACE__ . '\\lock_meta_caps', 10, 4 );
 	add_filter( 'display_post_states', __NAMESPACE__ . '\\lock_post_state', 10, 2 );
 	add_action( 'admin_notices', __NAMESPACE__ . '\\lock_admin_notice' );
+
+	// A catalogue-owned attribute edited on the site stops being the
+	// catalogue's (see get_catalogue_owned_attributes()).
+	foreach ( [ 'added_post_meta', 'updated_post_meta', 'deleted_post_meta' ] as $hook ) {
+		add_action( $hook, __NAMESPACE__ . '\\forget_catalogue_source', 10, 3 );
+	}
 }
 
 // ─── Type Maps ──────────────────────────────────────────────────────────────
@@ -1063,10 +1069,11 @@ function reconcile_product( array $product, string $type, string $master_id, arr
 
 	// Attributes map onto this CPT's registered meta fields (keepsakes:
 	// product_code, metal, stones; caskets and urns: construction).
-	// Unknown keys are ignored. A catalogue-owned attribute that the
-	// payload leaves out, or sends empty, is cleared: the catalogue drops
-	// a blank attribute rather than sending "". Other attributes are only
-	// changed when sent.
+	// Unknown keys are ignored. Ordinary attributes change only when sent.
+	// A catalogue-owned attribute (construction) left out of the payload,
+	// or sent empty, is treated as "none": the catalogue drops a blank
+	// attribute rather than sending "". See sync_owned_attribute() for
+	// when that clears the site's value.
 	$attributes = is_array( $product['attributes'] ?? null ) ? $product['attributes'] : [];
 	$incoming   = [];
 	foreach ( $attributes as $key => $value ) {
@@ -1083,19 +1090,26 @@ function reconcile_product( array $product, string $type, string $master_id, arr
 			continue;
 		}
 		$value = sanitize_text_field( $value );
-		if ( (string) get_post_meta( $post_id, $meta_key, true ) === $value ) {
+
+		if ( in_array( $key, get_catalogue_owned_attributes(), true ) ) {
+			if ( sync_owned_attribute( $post_id, $type, $key, $value ) ) {
+				$changed = true;
+			}
 			continue;
 		}
-		if ( '' === $value && in_array( $key, get_catalogue_owned_attributes(), true ) ) {
-			delete_post_meta( $post_id, $meta_key );
-		} else {
-			update_post_meta( $post_id, $meta_key, $value );
+
+		if ( (string) get_post_meta( $post_id, $meta_key, true ) !== $value ) {
+			update_post_meta( $post_id, $meta_key, wp_slash( $value ) );
+			$changed = true;
 		}
-		$changed = true;
 	}
 
 	// Category (optional, master-owned, matched on stable master term ID).
-	if ( sync_category( $post_id, $type, $product['category'] ?? null ) ) {
+	// A category that can't be written fails the product (after its images,
+	// so a retry only has the category left to do): publish then reports
+	// the location as partial instead of success with a stale category.
+	$category_error = '';
+	if ( sync_category( $post_id, $type, $product['category'] ?? null, $category_error ) ) {
 		$changed = true;
 	}
 
@@ -1124,17 +1138,105 @@ function reconcile_product( array $product, string $type, string $master_id, arr
 		$result['result'] = $changed ? 'updated' : 'unchanged';
 	}
 
+	if ( '' !== $category_error ) {
+		$result['result'] = 'error';
+		$result['error']  = $category_error;
+	}
+
 	return $result;
 }
 
 /**
- * Attributes the catalogue owns outright: a value left out of the payload,
- * or sent empty, clears the field on the site.
+ * Attributes the catalogue owns when it has set them: construction.
+ *
+ * A value the catalogue writes is marked with a "{meta_key}_source" meta
+ * of "catalogue". When a payload leaves the attribute out or sends it
+ * empty, the site's value is cleared only if the catalogue set it (the
+ * marker) or the type is catalogue-locked. A value entered on the site is
+ * left alone, and editing a catalogue value on the site removes the
+ * marker (see forget_catalogue_source()).
  *
  * @return string[] Attribute keys (the meta key without "_hk_fs_{type}_").
  */
 function get_catalogue_owned_attributes(): array {
 	return [ 'construction' ];
+}
+
+/**
+ * Whether the sync is writing a catalogue-owned attribute right now.
+ *
+ * @param bool|null $set New state, or null to read it.
+ * @return bool
+ */
+function catalogue_writing( ?bool $set = null ): bool {
+	static $writing = false;
+	if ( null !== $set ) {
+		$writing = $set;
+	}
+	return $writing;
+}
+
+/**
+ * Sync one catalogue-owned attribute (see get_catalogue_owned_attributes()).
+ *
+ * @param int    $post_id Post ID.
+ * @param string $type    Catalogue type.
+ * @param string $key     Attribute key.
+ * @param string $value   Sanitised value from the payload, '' for none.
+ * @return bool Whether the visible value changed.
+ */
+function sync_owned_attribute( int $post_id, string $type, string $key, string $value ): bool {
+	$meta_key   = "_hk_fs_{$type}_{$key}";
+	$source_key = "{$meta_key}_source";
+	$current    = (string) get_post_meta( $post_id, $meta_key, true );
+	$from_us    = 'catalogue' === get_post_meta( $post_id, $source_key, true );
+
+	catalogue_writing( true );
+	try {
+		if ( '' === $value ) {
+			if ( ! $from_us && ! in_array( $type, get_locked_types(), true ) ) {
+				return false; // Entered on the site: not the catalogue's to clear.
+			}
+			delete_post_meta( $post_id, $meta_key );
+			delete_post_meta( $post_id, $source_key );
+			return '' !== $current;
+		}
+
+		$changed = false;
+		if ( $current !== $value ) {
+			update_post_meta( $post_id, $meta_key, wp_slash( $value ) );
+			$changed = true;
+		}
+		if ( ! $from_us ) {
+			update_post_meta( $post_id, $source_key, 'catalogue' );
+		}
+		return $changed;
+	} finally {
+		catalogue_writing( false );
+	}
+}
+
+/**
+ * A catalogue-owned attribute written anywhere but the sync (the editor,
+ * the REST API, an import) belongs to the site from then on: drop the
+ * catalogue marker, so leaving it out of a payload no longer clears it.
+ *
+ * @param int|int[] $meta_id   Meta ID(s).
+ * @param int       $object_id Post ID.
+ * @param string    $meta_key  Meta key.
+ */
+function forget_catalogue_source( $meta_id, $object_id, $meta_key ): void {
+	if ( catalogue_writing() || ! is_string( $meta_key ) ) {
+		return;
+	}
+	foreach ( get_managed_capable_types() as $type ) {
+		foreach ( get_catalogue_owned_attributes() as $key ) {
+			if ( "_hk_fs_{$type}_{$key}" === $meta_key ) {
+				delete_post_meta( (int) $object_id, "{$meta_key}_source" );
+				return;
+			}
+		}
+	}
 }
 
 /**
@@ -1291,12 +1393,17 @@ function has_block_level_html( string $description ): bool {
  * same stable-ID pattern as products). A null category clears the post's
  * terms in the catalogue taxonomy.
  *
- * @param int        $post_id  Post ID.
- * @param string     $type     Catalogue type.
- * @param array|null $category Payload category, or null.
+ * A term that can't be created, renamed or assigned (or a clear that
+ * fails) sets $error to a readable message; the caller fails the product.
+ *
+ * @param int         $post_id  Post ID.
+ * @param string      $type     Catalogue type.
+ * @param array|null  $category Payload category, or null.
+ * @param string|null $error    Set to why the category couldn't be written, '' when it could.
  * @return bool Whether anything changed.
  */
-function sync_category( int $post_id, string $type, $category ): bool {
+function sync_category( int $post_id, string $type, $category, ?string &$error = null ): bool {
+	$error    = '';
 	$taxonomy = taxonomy_for( $type );
 	if ( ! $taxonomy || ! taxonomy_exists( $taxonomy ) ) {
 		return false;
@@ -1310,7 +1417,12 @@ function sync_category( int $post_id, string $type, $category ): bool {
 
 	if ( '' === $name || ! is_uuid( $master_id ) ) {
 		if ( $current ) {
-			wp_set_object_terms( $post_id, [], $taxonomy );
+			$cleared = wp_set_object_terms( $post_id, [], $taxonomy );
+			if ( is_wp_error( $cleared ) || [] !== object_term_ids( $post_id, $taxonomy ) ) {
+				$error = 'category_clear_failed: the product\'s category could not be removed'
+					. ( is_wp_error( $cleared ) ? ': ' . $cleared->get_error_message() : '' );
+				return false;
+			}
 			return true;
 		}
 		return false;
@@ -1329,7 +1441,12 @@ function sync_category( int $post_id, string $type, $category ): bool {
 
 	if ( ! is_wp_error( $existing ) && $existing ) {
 		$term_id = (int) $existing[0]->term_id;
-		if ( rename_term_if_needed( $existing[0], $name, $taxonomy ) ) {
+		$renamed = rename_term_if_needed( $existing[0], $name, $taxonomy );
+		if ( is_wp_error( $renamed ) ) {
+			$error = sprintf( 'category_rename_failed: category "%s" could not be renamed: %s', $name, $renamed->get_error_message() );
+			return $changed;
+		}
+		if ( $renamed ) {
 			$changed = true;
 		}
 	} else {
@@ -1344,24 +1461,49 @@ function sync_category( int $post_id, string $type, $category ): bool {
 		if ( $term_id ) {
 			$term = get_term( $term_id, $taxonomy );
 			if ( $term instanceof \WP_Term ) {
-				rename_term_if_needed( $term, $name, $taxonomy );
+				$renamed = rename_term_if_needed( $term, $name, $taxonomy );
+				if ( is_wp_error( $renamed ) ) {
+					$error = sprintf( 'category_rename_failed: category "%s" could not be renamed: %s', $name, $renamed->get_error_message() );
+					return $changed;
+				}
 			}
 		} else {
-			$term_id = insert_category_term( $taxonomy, $name );
-			if ( ! $term_id ) {
+			$inserted = insert_category_term( $taxonomy, $name );
+			if ( is_wp_error( $inserted ) ) {
+				$error = sprintf( 'category_insert_failed: category "%s" could not be created: %s', $name, $inserted->get_error_message() );
 				return $changed;
 			}
+			$term_id = $inserted;
 		}
 		update_term_meta( $term_id, '_hk_fs_master_category_id', $master_id );
 		$changed = true;
 	}
 
 	if ( [ $term_id ] !== $current ) {
-		wp_set_object_terms( $post_id, [ $term_id ], $taxonomy );
+		$assigned = wp_set_object_terms( $post_id, [ $term_id ], $taxonomy );
+		if ( is_wp_error( $assigned ) || object_term_ids( $post_id, $taxonomy ) !== [ $term_id ] ) {
+			$error = sprintf( 'category_assign_failed: category "%s" could not be given to the product', $name )
+				. ( is_wp_error( $assigned ) ? ': ' . $assigned->get_error_message() : '' );
+			return $changed;
+		}
 		$changed = true;
 	}
 
 	return $changed;
+}
+
+/**
+ * The product's terms in a taxonomy, read back after a change: a failed
+ * delete inside wp_set_object_terms() doesn't always come back as an
+ * error.
+ *
+ * @param int    $post_id  Post ID.
+ * @param string $taxonomy Taxonomy.
+ * @return int[]
+ */
+function object_term_ids( int $post_id, string $taxonomy ): array {
+	$ids = wp_get_object_terms( $post_id, $taxonomy, [ 'fields' => 'ids' ] );
+	return is_wp_error( $ids ) ? [ -1 ] : array_map( 'intval', $ids );
 }
 
 /**
@@ -1375,15 +1517,15 @@ function sync_category( int $post_id, string $type, $category ): bool {
  * @param \WP_Term $term     Existing term.
  * @param string   $name     Master name.
  * @param string   $taxonomy Taxonomy.
- * @return bool Whether the term was renamed.
+ * @return bool|\WP_Error Whether the term was renamed, or why it couldn't be.
  */
-function rename_term_if_needed( \WP_Term $term, string $name, string $taxonomy ): bool {
+function rename_term_if_needed( \WP_Term $term, string $name, string $taxonomy ) {
 	$stored = decode_text( $term->name );
 	if ( decode_text( db_term_name( $name, (int) $term->term_id, $taxonomy ) ) === $stored ) {
 		return false;
 	}
 	$updated = wp_update_term( (int) $term->term_id, $taxonomy, wp_slash( [ 'name' => $name ] ) );
-	return ! is_wp_error( $updated );
+	return is_wp_error( $updated ) ? $updated : true;
 }
 
 /**
@@ -1461,9 +1603,9 @@ function is_stamped_term( int $term_id ): bool {
  *
  * @param string $taxonomy Taxonomy.
  * @param string $name     Master category name.
- * @return int Term ID, or 0 on failure.
+ * @return int|\WP_Error Term ID, or why it couldn't be created.
  */
-function insert_category_term( string $taxonomy, string $name ): int {
+function insert_category_term( string $taxonomy, string $name ) {
 	$inserted = wp_insert_term( wp_slash( $name ), $taxonomy );
 	if ( ! is_wp_error( $inserted ) ) {
 		return (int) $inserted['term_id'];
@@ -1471,7 +1613,7 @@ function insert_category_term( string $taxonomy, string $name ): int {
 
 	$conflict_id = (int) ( $inserted->get_error_data( 'term_exists' ) ?: 0 );
 	if ( ! $conflict_id ) {
-		return 0;
+		return $inserted;
 	}
 	if ( ! is_stamped_term( $conflict_id ) ) {
 		return $conflict_id;
@@ -1479,7 +1621,7 @@ function insert_category_term( string $taxonomy, string $name ): int {
 
 	$base = sanitize_title( $name );
 	if ( '' === $base ) {
-		return 0;
+		return new \WP_Error( 'empty_slug', 'the name gives an empty slug' );
 	}
 	$new_term = (object) [
 		'taxonomy' => $taxonomy,
@@ -1487,7 +1629,7 @@ function insert_category_term( string $taxonomy, string $name ): int {
 	];
 	$inserted = wp_insert_term( wp_slash( $name ), $taxonomy, [ 'slug' => wp_unique_term_slug( $base, $new_term ) ] );
 
-	return is_wp_error( $inserted ) ? 0 : (int) $inserted['term_id'];
+	return is_wp_error( $inserted ) ? $inserted : (int) $inserted['term_id'];
 }
 
 /**
