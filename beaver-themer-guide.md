@@ -78,6 +78,7 @@ When using field connections in Beaver Builder Themer, you'll always use the ori
 | Field | Meta Key for Beaver Themer |
 |-------|----------------------------|
 | Price | `_hk_fs_urn_price` |
+| Construction | `_hk_fs_urn_construction` |
 
 ### Urn Shortcodes
 For Beaver Themer layouts, you can display urn prices using the `[hk_formatted_price]` shortcode (recommended):
@@ -88,6 +89,11 @@ For Beaver Themer layouts, you can display urn prices using the `[hk_formatted_p
 Or using the basic custom field shortcode:
 ```
 [hk_custom_field key="_hk_fs_urn_price"]
+```
+
+Construction ("Solid wood", "Veneer"), as a line that only shows when the urn has one:
+```
+[hk_custom_field key="_hk_fs_urn_construction" hide_empty="true"]
 ```
 
 ### Urn Taxonomies
@@ -152,6 +158,7 @@ When using field connections in Beaver Builder Themer, you'll always use the ori
 | Field | Meta Key for Beaver Themer |
 |-------|----------------------------|
 | Price | `_hk_fs_casket_price` |
+| Construction | `_hk_fs_casket_construction` |
 
 ### Casket Shortcodes
 For Beaver Themer layouts, you can display casket prices using the `[hk_formatted_price]` shortcode (recommended):
@@ -162,6 +169,11 @@ For Beaver Themer layouts, you can display casket prices using the `[hk_formatte
 Or using the basic custom field shortcode:
 ```
 [hk_custom_field key="_hk_fs_casket_price"]
+```
+
+Construction ("Solid wood", "Veneer"), as a line that only shows when the casket has one:
+```
+[hk_custom_field key="_hk_fs_casket_construction" hide_empty="true"]
 ```
 
 ### Casket Taxonomies

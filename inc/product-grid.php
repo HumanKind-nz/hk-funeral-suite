@@ -97,19 +97,22 @@ function unwrap_shortcode_paragraph( $block_content ) {
  */
 function get_defaults(): array {
 	return [
-		'type'            => 'casket',
-		'categories'      => [],
-		'groupByCategory' => true,
-		'orderBy'         => 'catalogue',
-		'columns'         => 3,
-		'showImage'       => true,
-		'imageSize'       => 'medium_large',
-		'showPrice'       => true,
-		'pricePrefix'     => '',
-		'priceSuffix'     => __( 'incl. GST', 'hk-funeral-suite' ),
-		'poaLabel'        => '',
-		'showDescription' => 'full',
-		'headingLevel'    => 3,
+		'type'             => 'casket',
+		'categories'       => [],
+		'groupByCategory'  => true,
+		'orderBy'          => 'catalogue',
+		'columns'          => 3,
+		'showImage'        => true,
+		'imageSize'        => 'medium_large',
+		'showPrice'        => true,
+		// Off by default, so saved grids don't change when the catalogue
+		// starts sending construction.
+		'showConstruction' => false,
+		'pricePrefix'      => '',
+		'priceSuffix'      => __( 'incl. GST', 'hk-funeral-suite' ),
+		'poaLabel'         => '',
+		'showDescription'  => 'full',
+		'headingLevel'     => 3,
 	];
 }
 
@@ -130,20 +133,21 @@ function normalise_args( array $args ): array {
 	$image_sizes = array_merge( get_intermediate_image_sizes(), [ 'full' ] );
 
 	return [
-		'type'            => sanitize_key( (string) $args['type'] ),
-		'categories'      => array_values( array_filter( array_map( static fn( $slug ): string => sanitize_title( (string) $slug ), (array) $categories ) ) ),
-		'groupByCategory' => to_bool( $args['groupByCategory'] ),
-		'orderBy'         => in_array( $args['orderBy'], [ 'catalogue', 'price', 'title' ], true ) ? $args['orderBy'] : 'catalogue',
-		'columns'         => max( 1, min( 6, (int) $args['columns'] ) ),
-		'showImage'       => to_bool( $args['showImage'] ),
-		'imageSize'       => in_array( $args['imageSize'], $image_sizes, true ) ? $args['imageSize'] : 'medium_large',
-		'showPrice'       => to_bool( $args['showPrice'] ),
-		'pricePrefix'     => sanitize_text_field( (string) $args['pricePrefix'] ),
-		'priceSuffix'     => sanitize_text_field( (string) $args['priceSuffix'] ),
+		'type'             => sanitize_key( (string) $args['type'] ),
+		'categories'       => array_values( array_filter( array_map( static fn( $slug ): string => sanitize_title( (string) $slug ), (array) $categories ) ) ),
+		'groupByCategory'  => to_bool( $args['groupByCategory'] ),
+		'orderBy'          => in_array( $args['orderBy'], [ 'catalogue', 'price', 'title' ], true ) ? $args['orderBy'] : 'catalogue',
+		'columns'          => max( 1, min( 6, (int) $args['columns'] ) ),
+		'showImage'        => to_bool( $args['showImage'] ),
+		'imageSize'        => in_array( $args['imageSize'], $image_sizes, true ) ? $args['imageSize'] : 'medium_large',
+		'showPrice'        => to_bool( $args['showPrice'] ),
+		'showConstruction' => to_bool( $args['showConstruction'] ),
+		'pricePrefix'      => sanitize_text_field( (string) $args['pricePrefix'] ),
+		'priceSuffix'      => sanitize_text_field( (string) $args['priceSuffix'] ),
 		// Blank means the default label, so the hk_fs_poa_label filter applies.
-		'poaLabel'        => '' !== trim( (string) $args['poaLabel'] ) ? sanitize_text_field( (string) $args['poaLabel'] ) : Display\default_poa_label(),
-		'showDescription' => in_array( $args['showDescription'], [ 'none', 'excerpt', 'full' ], true ) ? $args['showDescription'] : 'full',
-		'headingLevel'    => max( 2, min( 6, (int) $args['headingLevel'] ) ),
+		'poaLabel'         => '' !== trim( (string) $args['poaLabel'] ) ? sanitize_text_field( (string) $args['poaLabel'] ) : Display\default_poa_label(),
+		'showDescription'  => in_array( $args['showDescription'], [ 'none', 'excerpt', 'full' ], true ) ? $args['showDescription'] : 'full',
+		'headingLevel'     => max( 2, min( 6, (int) $args['headingLevel'] ) ),
 	];
 }
 
@@ -205,8 +209,9 @@ function block_gap_value( $value ): string {
  *
  * Attributes are the block's, in snake_case: type, categories
  * (comma-separated slugs), group_by_category, order_by, columns,
- * show_image, image_size, show_price, price_prefix, price_suffix,
- * poa_label, show_description, heading_level.
+ * show_image, image_size, show_price, show_construction (caskets and
+ * urns), price_prefix, price_suffix, poa_label, show_description,
+ * heading_level.
  *
  * @param array|string $atts Shortcode attributes.
  * @return string
@@ -221,6 +226,7 @@ function shortcode( $atts ): string {
 		'show_image'        => 'showImage',
 		'image_size'        => 'imageSize',
 		'show_price'        => 'showPrice',
+		'show_construction' => 'showConstruction',
 		'price_prefix'      => 'pricePrefix',
 		'price_suffix'      => 'priceSuffix',
 		'poa_label'         => 'poaLabel',
@@ -373,6 +379,10 @@ function render_card( \WP_Post $post, array $args, int $level, bool $eager ): st
 		wp_kses( $title, TITLE_ALLOWED_HTML )
 	);
 
+	if ( $args['showConstruction'] ) {
+		$html .= render_construction( $post->ID, $args['type'] );
+	}
+
 	if ( $args['showPrice'] ) {
 		$html .= render_price( $post->ID, $args );
 	}
@@ -382,6 +392,27 @@ function render_card( \WP_Post $post, array $args, int $level, bool $eager ): st
 	}
 
 	return $html . '</li>';
+}
+
+/**
+ * The card's construction line ("Solid wood"), under the product name.
+ * Caskets and urns only; nothing when the product has none.
+ *
+ * @param int    $post_id Post ID.
+ * @param string $type    Product type.
+ * @return string
+ */
+function render_construction( int $post_id, string $type ): string {
+	if ( ! in_array( $type, [ 'casket', 'urn' ], true ) ) {
+		return '';
+	}
+
+	$construction = trim( (string) get_post_meta( $post_id, "_hk_fs_{$type}_construction", true ) );
+	if ( '' === $construction ) {
+		return '';
+	}
+
+	return sprintf( '<p class="hk-product-card__construction">%s</p>', esc_html( $construction ) );
 }
 
 /**

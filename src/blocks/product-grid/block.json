@@ -44,6 +44,10 @@
 			"type": "boolean",
 			"default": true
 		},
+		"showConstruction": {
+			"type": "boolean",
+			"default": false
+		},
 		"pricePrefix": {
 			"type": "string",
 			"default": ""

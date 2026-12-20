@@ -46,8 +46,8 @@ Push a version tag (`v2.0.1`) to build and publish a release. This branch's work
 
 - **Pricing Packages** — service packages with pricing, display order, and intro text
 - **Staff** — team member profiles with position, qualifications, contact details, location and role taxonomies
-- **Caskets** — product catalog with pricing and category taxonomy
-- **Urns** — product catalog with pricing and category taxonomy
+- **Caskets** — product catalog with pricing, construction and category taxonomy
+- **Urns** — product catalog with pricing, construction and category taxonomy
 - **Monuments** — product catalog with pricing and category taxonomy
 - **Keepsakes** — product catalog with pricing, product code, metal type, stones, and category taxonomy
 

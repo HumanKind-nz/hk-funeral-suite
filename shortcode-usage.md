@@ -120,6 +120,7 @@ The `[hk_custom_field]` shortcode provides a flexible way to display any custom 
 - **fallback** (optional): Content to display if the custom field is empty.
 - **raw** (optional): Set to "true" to return raw value without wrapper spans (default: false).
 - **strip_tags** (optional): Set to "true" to strip HTML tags (default: false).
+- **hide_empty** (optional): Set to "true" to print nothing at all when the field is empty and there's no fallback: no wrapper, and no `before` or `after` text (default: false).
 
 ### Basic Usage
 
@@ -172,6 +173,14 @@ For security or display purposes, strip any HTML tags from the value:
 ```html
 [hk_custom_field key="_hk_fs_package_intro" strip_tags="true"]
 ```
+
+### An Optional Line on a Card
+
+For a line that should only appear when the product has a value, such as a casket's or urn's construction ("Solid wood", "Veneer") in a Beaver Builder or WP Grid Builder card:
+```html
+[hk_custom_field key="_hk_fs_casket_construction" hide_empty="true"]
+```
+Use `_hk_fs_urn_construction` for urns. On sites connected to the HumanKind catalogue, construction comes from the catalogue.
 
 ### Fetch Value from a Specific Post
 

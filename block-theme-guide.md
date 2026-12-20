@@ -37,6 +37,7 @@ Find it in the inserter under **HK Funeral Suite**, or search "Product Grid". Th
 | Columns | `columns` | `3` | The most columns on wide screens (1 to 6). Fewer show on small screens. |
 | Show image | `show_image` | on | The featured image. |
 | Image size | `image_size` | `medium_large` | Any registered size. |
+| Show construction | `show_construction` | off | Caskets and urns. A line under the product name, such as "Solid wood", on products that have one. |
 | Show price | `show_price` | on | |
 | Text before the price | `price_prefix` | none | For example "From". Numeric prices only. |
 | Text after the price | `price_suffix` | `incl. GST` | Numeric prices only. |
@@ -77,6 +78,7 @@ Category groups appear in the order their first product appears in catalogue ord
     <li class="hk-product-card" id="hk-product-123">
       <figure class="hk-product-card__media"><img class="hk-product-card__image" alt="…" …></figure>
       <h3 class="hk-product-card__title">Kauri Classic</h3>
+      <p class="hk-product-card__construction">Solid wood</p>
       <p class="hk-product-card__price hk-product-card__price--numeric">
         <span class="hk-item-price-container"><span class="hk-item-price">$3,595</span> incl. GST</span>
       </p>
@@ -87,6 +89,7 @@ Category groups appear in the order their first product appears in catalogue ord
 ```
 
 - The product name keeps basic inline formatting (`b`, `strong`, `i`, `em`, `sup`, `sub`, `br`), as the Post Title block in a Query Loop would show it. Any other tag, and every attribute, is stripped.
+- The construction line appears only when "Show construction" is on and the product has one.
 - The price uses the same `hk-item-price` classes as `[hk_formatted_price]`, so existing price CSS carries over.
 - The price paragraph also carries its state: `--numeric`, `--poa` or `--text`.
 - Each card has a stable `hk-product-{ID}` anchor, given once per page.
@@ -163,6 +166,7 @@ Works for caskets, urns, monuments, keepsakes and packages.
 | Team members | `_hk_fs_staff_position`, `_hk_fs_staff_qualification`, `_hk_fs_staff_phone`, `_hk_fs_staff_email` |
 | Packages | `_hk_fs_package_price`, `_hk_fs_package_intro`, `_hk_fs_package_order` |
 | Caskets, urns, monuments | `_hk_fs_{type}_price` (the raw value; use the price source for display) |
+| Caskets, urns | `_hk_fs_casket_construction`, `_hk_fs_urn_construction` ("Solid wood", "Veneer"). An empty value removes the bound block. |
 | Keepsakes | `_hk_fs_keepsake_price`, `_hk_fs_keepsake_product_code`, `_hk_fs_keepsake_metal`, `_hk_fs_keepsake_stones` |
 
 Any other key returns nothing. The catalogue's internal keys (master IDs, image version hashes, the second image ID) and anything that looks like a secret are refused even if someone adds them to the list.

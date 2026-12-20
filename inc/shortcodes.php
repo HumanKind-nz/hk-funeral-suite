@@ -84,6 +84,11 @@ function formatted_price( $atts ): string {
 /**
  * Display a custom field value with optional formatting.
  *
+ * hide_empty="true" prints nothing at all (not the wrapper, before or
+ * after) when the field is empty and there is no fallback, for an
+ * optional line on a card, such as construction:
+ * [hk_custom_field key="_hk_fs_casket_construction" hide_empty="true"].
+ *
  * @param array|string $atts Shortcode attributes.
  * @return string
  */
@@ -99,6 +104,7 @@ function custom_field( $atts ): string {
 		'fallback'   => '',
 		'raw'        => 'false',
 		'strip_tags' => 'false',
+		'hide_empty' => 'false',
 	], $atts, 'hk_custom_field' );
 
 	$post_id = ! empty( $atts['post_id'] ) ? (int) $atts['post_id'] : ( isset( $post->ID ) ? $post->ID : 0 );
@@ -111,6 +117,10 @@ function custom_field( $atts ): string {
 
 	if ( empty( $value ) && '' !== $atts['fallback'] ) {
 		return $atts['fallback'];
+	}
+
+	if ( 'true' === strtolower( (string) $atts['hide_empty'] ) && '' === trim( (string) $value ) ) {
+		return '';
 	}
 
 	if ( ! empty( $atts['format'] ) && ! empty( $value ) && strtotime( $value ) ) {

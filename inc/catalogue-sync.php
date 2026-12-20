@@ -1062,19 +1062,36 @@ function reconcile_product( array $product, string $type, string $master_id, arr
 	}
 
 	// Attributes map onto this CPT's registered meta fields (keepsakes:
-	// product_code, metal, stones). Unknown keys are ignored.
+	// product_code, metal, stones; caskets and urns: construction).
+	// Unknown keys are ignored. A catalogue-owned attribute that the
+	// payload leaves out, or sends empty, is cleared: the catalogue drops
+	// a blank attribute rather than sending "". Other attributes are only
+	// changed when sent.
 	$attributes = is_array( $product['attributes'] ?? null ) ? $product['attributes'] : [];
-	$registered = \HKFuneralSuite\PostTypes\get_meta_fields()[ $post_type ] ?? [];
+	$incoming   = [];
 	foreach ( $attributes as $key => $value ) {
-		$meta_key = "_hk_fs_{$type}_" . sanitize_key( (string) $key );
+		$incoming[ sanitize_key( (string) $key ) ] = is_scalar( $value ) ? (string) $value : '';
+	}
+	foreach ( get_catalogue_owned_attributes() as $key ) {
+		$incoming[ $key ] = $incoming[ $key ] ?? '';
+	}
+
+	$registered = \HKFuneralSuite\PostTypes\get_meta_fields()[ $post_type ] ?? [];
+	foreach ( $incoming as $key => $value ) {
+		$meta_key = "_hk_fs_{$type}_{$key}";
 		if ( $price_meta === $meta_key || ! isset( $registered[ $meta_key ] ) ) {
 			continue;
 		}
-		$value = sanitize_text_field( (string) $value );
-		if ( (string) get_post_meta( $post_id, $meta_key, true ) !== $value ) {
-			update_post_meta( $post_id, $meta_key, $value );
-			$changed = true;
+		$value = sanitize_text_field( $value );
+		if ( (string) get_post_meta( $post_id, $meta_key, true ) === $value ) {
+			continue;
 		}
+		if ( '' === $value && in_array( $key, get_catalogue_owned_attributes(), true ) ) {
+			delete_post_meta( $post_id, $meta_key );
+		} else {
+			update_post_meta( $post_id, $meta_key, $value );
+		}
+		$changed = true;
 	}
 
 	// Category (optional, master-owned, matched on stable master term ID).
@@ -1108,6 +1125,16 @@ function reconcile_product( array $product, string $type, string $master_id, arr
 	}
 
 	return $result;
+}
+
+/**
+ * Attributes the catalogue owns outright: a value left out of the payload,
+ * or sent empty, clears the field on the site.
+ *
+ * @return string[] Attribute keys (the meta key without "_hk_fs_{type}_").
+ */
+function get_catalogue_owned_attributes(): array {
+	return [ 'construction' ];
 }
 
 /**

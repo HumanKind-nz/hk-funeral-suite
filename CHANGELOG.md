@@ -19,6 +19,10 @@ A rewrite of the plugin, plus the new catalogue sync module and opt-in block the
 - **Removed** jQuery dependency — the plugin is now fully vanilla JS/React
 
 ### Added
+- **Construction on caskets and urns** (2.0.0-rc.8). A new field, `_hk_fs_casket_construction` and `_hk_fs_urn_construction` ("Solid wood", "Veneer"), for a fact about the product that's the same at every location. On sites connected to the HumanKind catalogue it comes from the catalogue as `attributes.construction`, and `GET /state` exports it as `meta.construction`. When the catalogue leaves it out or sends it empty, it's cleared on the site. Elsewhere it's set in the casket and urn details block. Shown where a site wants it:
+  - **Product Grid:** a "Show construction" setting (`show_construction` in `[hk_product_grid]`), off by default, adds a line under the product name on products that have one
+  - **Block bindings:** the `hk-funeral-suite/field` source serves both keys, and an empty value removes the bound block
+  - **Beaver Builder and WP Grid Builder cards:** `[hk_custom_field key="_hk_fs_casket_construction" hide_empty="true"]`. The new `hide_empty` option on `[hk_custom_field]` prints nothing at all (no wrapper, no `before` or `after`) when the field is empty and there's no fallback
 - **Catalogue sync module** (`inc/catalogue-sync.php`) — connects a site to an external master product catalogue. Disabled by default; enabled per site by provisioning a shared secret via the `HK_FS_CATALOGUE_SECRET` wp-config constant (option fallback: `hk_fs_catalogue_secret`)
   - REST namespace `hk-fs-catalogue/v1` with HMAC-signed requests (`X-HKFS-Timestamp` + `X-HKFS-Signature`, ±5 minute replay window, constant-time compare)
   - `GET /state` exports current products per type (posts, meta, terms, images, master IDs) for import, package visibility, and drift detection

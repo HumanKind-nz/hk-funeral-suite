@@ -1,7 +1,7 @@
 /**
  * Casket meta block — editor component.
  *
- * Field: price.
+ * Fields: price, construction.
  */
 import { __ } from '@wordpress/i18n';
 import { useEntityProp } from '@wordpress/core-data';
@@ -31,7 +31,7 @@ export default function Edit() {
 				{ __( 'Casket Details', 'hk-funeral-suite' ) }
 			</h3>
 
-			<div className="hk-fs-meta-block__fields hk-fs-meta-block__fields--single">
+			<div className="hk-fs-meta-block__fields">
 				<TextControl
 					label={ __( 'Price ($)', 'hk-funeral-suite' ) }
 					value={ meta?._hk_fs_casket_price || '' }
@@ -40,6 +40,18 @@ export default function Edit() {
 					}
 					help={ __(
 						'Enter a numeric price (e.g., 1295.00) or text like "P.O.A."',
+						'hk-funeral-suite'
+					) }
+				/>
+
+				<TextControl
+					label={ __( 'Construction', 'hk-funeral-suite' ) }
+					value={ meta?._hk_fs_casket_construction || '' }
+					onChange={ ( value ) =>
+						updateMeta( '_hk_fs_casket_construction', value )
+					}
+					help={ __(
+						'For example "Solid wood" or "Veneer". Sites connected to the HumanKind catalogue get this from the catalogue.',
 						'hk-funeral-suite'
 					) }
 				/>

@@ -468,12 +468,18 @@ function get_meta_fields(): array {
 			],
 		],
 
+		// Construction ("Solid wood", "Veneer"): a fact about the product,
+		// set in the HumanKind catalogue and sent as attributes.construction
+		// on connected sites. Read-only there, like every field of a
+		// catalogue-locked type (its posts can't be edited at all).
 		'hk_fs_casket' => [
-			'_hk_fs_casket_price' => $string_field(),
+			'_hk_fs_casket_price'        => $string_field(),
+			'_hk_fs_casket_construction' => $string_field(),
 		],
 
 		'hk_fs_urn' => [
-			'_hk_fs_urn_price' => $string_field(),
+			'_hk_fs_urn_price'        => $string_field(),
+			'_hk_fs_urn_construction' => $string_field(),
 		],
 
 		'hk_fs_monument' => [

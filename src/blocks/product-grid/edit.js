@@ -44,6 +44,7 @@ export default function Edit( { attributes, setAttributes } ) {
 		showImage,
 		imageSize,
 		showPrice,
+		showConstruction,
 		pricePrefix,
 		priceSuffix,
 		poaLabel,
@@ -208,6 +209,23 @@ export default function Edit( { attributes, setAttributes } ) {
 							} ) ) }
 							onChange={ ( value ) =>
 								setAttributes( { imageSize: value } )
+							}
+						/>
+					) }
+					{ ( type === 'casket' || type === 'urn' ) && (
+						<ToggleControl
+							__nextHasNoMarginBottom
+							label={ __(
+								'Show construction',
+								'hk-funeral-suite'
+							) }
+							help={ __(
+								'A line under the name, such as "Solid wood". Shown only on products that have one.',
+								'hk-funeral-suite'
+							) }
+							checked={ showConstruction }
+							onChange={ ( value ) =>
+								setAttributes( { showConstruction: value } )
 							}
 						/>
 					) }

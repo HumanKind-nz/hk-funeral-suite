@@ -1469,6 +1469,136 @@ $hk_fs_response = hk_fs_test_request( 'GET', '/hk-fs-catalogue/v1/state', null, 
 hk_fs_test_check( '/state reports locked_types ["casket"]', [ 'casket' ] === ( $hk_fs_response->get_data()['locked_types'] ?? null ) );
 update_option( 'hk_fs_catalogue_managed_types', [] );
 
+// ── 15. Construction and location categories (2.0.0-rc.8) ───────────────────
+
+hk_fs_test_section( '15. Construction, and location categories adopting site terms' );
+
+$hk_fs_rc8_product = static function ( int $n, string $type, ?array $category, array $attributes ): array {
+	return [
+		'master_id'            => hk_fs_test_mid( $n ),
+		'type'                 => $type,
+		'name'                 => 'rc.8 test ' . $type . ' ' . $n,
+		'description'          => '',
+		'price'                => 2000 + $n,
+		'price_on_application' => false,
+		'category'             => $category,
+		'sort_order'           => 10 * $n,
+		'attributes'           => $attributes,
+		'images'               => [],
+	];
+};
+$hk_fs_construction = static fn( int $post_id, string $type ): string => (string) get_post_meta( $post_id, "_hk_fs_{$type}_construction", true );
+$hk_fs_has_row      = static fn( int $post_id, string $type ): bool => metadata_exists( 'post', $post_id, "_hk_fs_{$type}_construction" );
+
+// Construction round trip: attributes.construction in, meta.construction out.
+$hk_fs_rc8 = [
+	'K40' => $hk_fs_rc8_product( 40, 'casket', null, [ 'construction' => 'Solid wood', 'colour' => 'Red' ] ),
+	'U41' => $hk_fs_rc8_product( 41, 'urn', null, [ 'construction' => 'Ceramic' ] ),
+];
+$hk_fs_r   = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000050' );
+$hk_fs_k40 = hk_fs_test_post_id_for( $hk_fs_rc8['K40'] );
+$hk_fs_u41 = hk_fs_test_post_id_for( $hk_fs_rc8['U41'] );
+hk_fs_test_check( 'construction stored on the casket and the urn', 'Solid wood' === $hk_fs_construction( $hk_fs_k40, 'casket' ) && 'Ceramic' === $hk_fs_construction( $hk_fs_u41, 'urn' ), [ $hk_fs_construction( $hk_fs_k40, 'casket' ), $hk_fs_construction( $hk_fs_u41, 'urn' ) ] );
+hk_fs_test_check( 'an attribute the site does not register is ignored', ! metadata_exists( 'post', $hk_fs_k40, '_hk_fs_casket_colour' ) );
+
+$hk_fs_response = hk_fs_test_request( 'GET', '/hk-fs-catalogue/v1/state', null, [ 'query' => [ 'types' => 'casket,urn' ] ] );
+$hk_fs_exported = [];
+foreach ( [ 'casket', 'urn' ] as $hk_fs_type ) {
+	foreach ( $hk_fs_response->get_data()['types'][ $hk_fs_type ]['products'] ?? [] as $hk_fs_product ) {
+		$hk_fs_exported[ (int) $hk_fs_product['post_id'] ] = $hk_fs_product;
+	}
+}
+hk_fs_test_check( '/state exports meta.construction', 'Solid wood' === ( $hk_fs_exported[ $hk_fs_k40 ]['meta']['construction'] ?? null ) && 'Ceramic' === ( $hk_fs_exported[ $hk_fs_u41 ]['meta']['construction'] ?? null ), [ $hk_fs_exported[ $hk_fs_k40 ]['meta'] ?? null, $hk_fs_exported[ $hk_fs_u41 ]['meta'] ?? null ] );
+
+$hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000051' );
+hk_fs_test_check( 'replay: both unchanged', 2 === ( $hk_fs_r['data']['counts']['unchanged'] ?? null ), $hk_fs_r['data']['counts'] ?? null );
+
+$hk_fs_rc8['K40']['attributes'] = [ 'construction' => '<b>Veneer</b>' ];
+$hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000052' );
+hk_fs_test_check( 'a changed value updates the product, tags stripped', 'updated' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_rc8['K40']['master_id'] )['result'] ?? '' ) && 'Veneer' === $hk_fs_construction( $hk_fs_k40, 'casket' ) );
+
+$hk_fs_rc8['K40']['attributes'] = [ 'construction' => '' ];
+$hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000053' );
+hk_fs_test_check( 'an empty value clears it (updated, no meta row left)', 'updated' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_rc8['K40']['master_id'] )['result'] ?? '' ) && '' === $hk_fs_construction( $hk_fs_k40, 'casket' ) && ! $hk_fs_has_row( $hk_fs_k40, 'casket' ) );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000054' );
+hk_fs_test_check( 'replay of the empty value: unchanged', 'unchanged' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_rc8['K40']['master_id'] )['result'] ?? '' ) );
+
+$hk_fs_rc8['U41']['attributes'] = [];
+$hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000055' );
+hk_fs_test_check( 'construction left out of the payload clears it too (the catalogue drops blank attributes)', 'updated' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_rc8['U41']['master_id'] )['result'] ?? '' ) && '' === $hk_fs_construction( $hk_fs_u41, 'urn' ) && ! $hk_fs_has_row( $hk_fs_u41, 'urn' ) );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000056' );
+hk_fs_test_check( 'replay with it still left out: unchanged', 2 === ( $hk_fs_r['data']['counts']['unchanged'] ?? null ), $hk_fs_r['data']['counts'] ?? null );
+$hk_fs_response = hk_fs_test_request( 'GET', '/hk-fs-catalogue/v1/state', null, [ 'query' => [ 'types' => 'urn' ] ] );
+$hk_fs_u41_meta = null;
+foreach ( $hk_fs_response->get_data()['types']['urn']['products'] ?? [] as $hk_fs_product ) {
+	if ( (int) $hk_fs_product['post_id'] === $hk_fs_u41 ) {
+		$hk_fs_u41_meta = $hk_fs_product['meta'];
+	}
+}
+hk_fs_test_check( '/state exports a cleared construction as ""', is_array( $hk_fs_u41_meta ) && '' === ( $hk_fs_u41_meta['construction'] ?? null ), $hk_fs_u41_meta );
+
+// Editing it locally: refused when the type is catalogue-locked, saved when it isn't.
+$hk_fs_rc8['K40']['attributes'] = [ 'construction' => 'Solid wood' ];
+hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000057' );
+wp_set_current_user( $hk_fs_state['admin_id'] );
+$hk_fs_rest_edit = static function ( int $post_id, string $value ): int {
+	$request = new \WP_REST_Request( 'POST', '/wp/v2/hk_fs_casket/' . $post_id );
+	$request->set_header( 'Content-Type', 'application/json' );
+	$request->set_body( (string) wp_json_encode( [ 'meta' => [ '_hk_fs_casket_construction' => $value ] ] ) );
+	return rest_do_request( $request )->get_status();
+};
+update_option( 'hk_fs_catalogue_managed_types', [ 'casket' ] );
+$hk_fs_status = $hk_fs_rest_edit( $hk_fs_k40, 'Pine' );
+hk_fs_test_check( 'locked: an administrator\'s REST edit is refused and the value is unchanged', 403 === $hk_fs_status && 'Solid wood' === $hk_fs_construction( $hk_fs_k40, 'casket' ), [ $hk_fs_status, $hk_fs_construction( $hk_fs_k40, 'casket' ) ] );
+update_option( 'hk_fs_catalogue_managed_types', [] );
+$hk_fs_status = $hk_fs_rest_edit( $hk_fs_k40, 'Pine' );
+hk_fs_test_check( 'unlocked: the same edit is saved', 200 === $hk_fs_status && 'Pine' === $hk_fs_construction( $hk_fs_k40, 'casket' ), [ $hk_fs_status, $hk_fs_construction( $hk_fs_k40, 'casket' ) ] );
+wp_set_current_user( 0 );
+
+// A location's own category (a new master ID) adopts the site's existing,
+// unstamped term of the same name: no new term, and its slug and URL stay.
+$hk_fs_modern = wp_insert_term( 'Modern', 'hk_fs_casket_category', [ 'slug' => 'modern-caskets' ] );
+hk_fs_test_check( 'site term "Modern" (slug modern-caskets) created, unstamped', ! is_wp_error( $hk_fs_modern ) );
+$hk_fs_modern_id = is_wp_error( $hk_fs_modern ) ? 0 : (int) $hk_fs_modern['term_id'];
+update_term_meta( $hk_fs_modern_id, '_hkfs_test_fixture', '1' );
+$hk_fs_modern_link  = get_term_link( $hk_fs_modern_id, 'hk_fs_casket_category' );
+$hk_fs_terms_before = (int) wp_count_terms( [ 'taxonomy' => 'hk_fs_casket_category', 'hide_empty' => false ] );
+
+$hk_fs_rc8['K42'] = $hk_fs_rc8_product( 42, 'casket', [ 'master_id' => hk_fs_test_cid( 40 ), 'name' => 'Modern', 'sort_order' => 10 ], [] );
+hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000058' );
+$hk_fs_k42       = hk_fs_test_post_id_for( $hk_fs_rc8['K42'] );
+$hk_fs_k42_terms = array_map( 'intval', wp_get_object_terms( $hk_fs_k42, 'hk_fs_casket_category', [ 'fields' => 'ids' ] ) );
+$hk_fs_modern    = get_term( $hk_fs_modern_id, 'hk_fs_casket_category' );
+hk_fs_test_check( 'new location category ID, same name: the existing term is adopted', [ $hk_fs_modern_id ] === $hk_fs_k42_terms, $hk_fs_k42_terms );
+hk_fs_test_check( 'no new term created', (int) wp_count_terms( [ 'taxonomy' => 'hk_fs_casket_category', 'hide_empty' => false ] ) === $hk_fs_terms_before );
+hk_fs_test_check( 'its custom slug and its URL are kept', 'modern-caskets' === $hk_fs_modern->slug && get_term_link( $hk_fs_modern_id, 'hk_fs_casket_category' ) === $hk_fs_modern_link, [ $hk_fs_modern->slug, $hk_fs_modern_link ] );
+hk_fs_test_check( 'and it is stamped with the location category ID', hk_fs_test_cid( 40 ) === get_term_meta( $hk_fs_modern_id, '_hk_fs_master_category_id', true ) );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000059' );
+hk_fs_test_check( 'replay: all unchanged', 3 === ( $hk_fs_r['data']['counts']['unchanged'] ?? null ), $hk_fs_r['data']['counts'] ?? null );
+
+// A product that had two terms in the category taxonomy ends with exactly
+// the one published. The other term stays on the site.
+$hk_fs_trad = wp_insert_term( 'Traditional', 'hk_fs_casket_category' );
+$hk_fs_diff = wp_insert_term( 'Something Different', 'hk_fs_casket_category' );
+$hk_fs_trad_id = is_wp_error( $hk_fs_trad ) ? 0 : (int) $hk_fs_trad['term_id'];
+$hk_fs_diff_id = is_wp_error( $hk_fs_diff ) ? 0 : (int) $hk_fs_diff['term_id'];
+update_term_meta( $hk_fs_trad_id, '_hkfs_test_fixture', '1' );
+update_term_meta( $hk_fs_diff_id, '_hkfs_test_fixture', '1' );
+$hk_fs_rc8['K43'] = $hk_fs_rc8_product( 43, 'casket', null, [] );
+hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000060' );
+$hk_fs_k43 = hk_fs_test_post_id_for( $hk_fs_rc8['K43'] );
+wp_set_object_terms( $hk_fs_k43, [ $hk_fs_trad_id, $hk_fs_diff_id ], 'hk_fs_casket_category' );
+hk_fs_test_check( 'before: the product has two category terms', 2 === count( wp_get_object_terms( $hk_fs_k43, 'hk_fs_casket_category', [ 'fields' => 'ids' ] ) ) );
+
+$hk_fs_rc8['K43']['category'] = [ 'master_id' => hk_fs_test_cid( 41 ), 'name' => 'Something Different', 'sort_order' => 30 ];
+$hk_fs_r         = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000061' );
+$hk_fs_k43_terms = array_map( 'intval', wp_get_object_terms( $hk_fs_k43, 'hk_fs_casket_category', [ 'fields' => 'ids' ] ) );
+hk_fs_test_check( 'after publishing one category: exactly that term', [ $hk_fs_diff_id ] === $hk_fs_k43_terms && 'updated' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_rc8['K43']['master_id'] )['result'] ?? '' ), $hk_fs_k43_terms );
+hk_fs_test_check( 'the other term still exists on the site', get_term( $hk_fs_trad_id, 'hk_fs_casket_category' ) instanceof \WP_Term );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_rc8, 'a0000000-0000-4000-b000-000000000062' );
+hk_fs_test_check( 'replay: all unchanged', 4 === ( $hk_fs_r['data']['counts']['unchanged'] ?? null ), $hk_fs_r['data']['counts'] ?? null );
+hk_fs_test_flush_purges();
+
 // ── 14. Uninstall ───────────────────────────────────────────────────────────
 
 hk_fs_test_section( '14. uninstall.php removes catalogue options, keeps post data' );
