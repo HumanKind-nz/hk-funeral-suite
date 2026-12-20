@@ -1703,6 +1703,109 @@ $hk_fs_r = hk_fs_test_sync( $hk_fs_k46, 'a0000000-0000-4000-b000-000000000079' )
 hk_fs_test_check( 'replay: unchanged, no errors', 'unchanged' === ( hk_fs_test_result_for( $hk_fs_r['data'], $hk_fs_k46['K46']['master_id'] )['result'] ?? '' ) && 0 === ( $hk_fs_r['data']['counts']['errors'] ?? null ) );
 hk_fs_test_flush_purges();
 
+// Writes that don't take (review round 2): ownership, read-backs, purge.
+global $wpdb;
+$hk_fs_break = static function ( callable $match ): callable {
+	global $wpdb;
+	$filter = static function ( string $query ) use ( $match ): string {
+		global $wpdb;
+		return $match( $query ) ? preg_replace( '/^(\s*\w+(?:\s+INTO|\s+FROM)?\s+`?)' . preg_quote( $wpdb->prefix, '/' ) . '/i', '$1hkfs_missing_', $query, 1 ) : $query;
+	};
+	$wpdb->suppress_errors( true );
+	add_filter( 'query', $filter );
+	return static function () use ( $filter ): void {
+		global $wpdb;
+		remove_filter( 'query', $filter );
+		$wpdb->suppress_errors( false );
+	};
+};
+$hk_fs_result_of = static fn( array $r, array $product ): array => hk_fs_test_result_for( $r['data'], $product['master_id'] );
+$hk_fs_purged    = static function (): array {
+	$ids = [];
+	foreach ( hk_fs_test_flush_purges() as [ $post_ids ] ) {
+		$ids = array_merge( $ids, array_map( 'intval', (array) $post_ids ) );
+	}
+	return $ids;
+};
+
+// 1. A site value the catalogue matches stays the site's.
+$hk_fs_k47 = [ 'K47' => $hk_fs_rc8_product( 47, 'casket', null, [] ) ];
+hk_fs_test_sync( $hk_fs_k47, 'a0000000-0000-4000-b000-000000000080' );
+$hk_fs_k47_id = hk_fs_test_post_id_for( $hk_fs_k47['K47'] );
+update_post_meta( $hk_fs_k47_id, '_hk_fs_casket_construction', 'Pine' ); // entered on the site
+$hk_fs_k47['K47']['attributes'] = [ 'construction' => 'Pine' ];
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k47, 'a0000000-0000-4000-b000-000000000081' );
+hk_fs_test_check( 'catalogue sends the value the site already has: unchanged, not marked as the catalogue\'s', 'unchanged' === ( $hk_fs_result_of( $hk_fs_r, $hk_fs_k47['K47'] )['result'] ?? '' ) && '' === $hk_fs_source( $hk_fs_k47_id, 'casket' ) );
+$hk_fs_k47['K47']['attributes'] = [];
+hk_fs_test_sync( $hk_fs_k47, 'a0000000-0000-4000-b000-000000000082' );
+hk_fs_test_check( 'then a payload without it: the site\'s value survives', 'Pine' === $hk_fs_construction( $hk_fs_k47_id, 'casket' ) );
+
+// 2a. A construction update that doesn't take: product error, old value and ownership kept.
+$hk_fs_k47['K47']['attributes'] = [ 'construction' => 'Oak' ];
+$hk_fs_restore = $hk_fs_break( static fn( string $q ): bool => (bool) preg_match( '/^\s*UPDATE\s+`?' . preg_quote( $GLOBALS['wpdb']->postmeta, '/' ) . '`?\s.*_hk_fs_casket_construction\'/is', $q ) );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k47, 'a0000000-0000-4000-b000-000000000083' );
+$hk_fs_restore();
+$hk_fs_e = $hk_fs_result_of( $hk_fs_r, $hk_fs_k47['K47'] );
+wp_cache_delete( $hk_fs_k47_id, 'post_meta' );
+hk_fs_test_check( 'construction update fails: product error, site value and ownership unchanged', 'error' === ( $hk_fs_e['result'] ?? '' ) && str_starts_with( (string) ( $hk_fs_e['error'] ?? '' ), 'construction_write_failed:' ) && 'Pine' === $hk_fs_construction( $hk_fs_k47_id, 'casket' ) && '' === $hk_fs_source( $hk_fs_k47_id, 'casket' ), [ $hk_fs_e, $hk_fs_construction( $hk_fs_k47_id, 'casket' ), $hk_fs_source( $hk_fs_k47_id, 'casket' ) ] );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k47, 'a0000000-0000-4000-b000-000000000084' );
+hk_fs_test_check( 'retry: updated, the catalogue\'s value, marked', 'updated' === ( $hk_fs_result_of( $hk_fs_r, $hk_fs_k47['K47'] )['result'] ?? '' ) && 'Oak' === $hk_fs_construction( $hk_fs_k47_id, 'casket' ) && 'catalogue' === $hk_fs_source( $hk_fs_k47_id, 'casket' ) );
+
+// 2b. A clear that doesn't take: product error, value and marker kept, so a retry clears it.
+$hk_fs_meta_id = (int) $wpdb->get_var( $wpdb->prepare( "SELECT meta_id FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_hk_fs_casket_construction'", $hk_fs_k47_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+$hk_fs_k47['K47']['attributes'] = [];
+$hk_fs_restore = $hk_fs_break( static fn( string $q ): bool => (bool) preg_match( '/^\s*DELETE FROM\s+`?' . preg_quote( $GLOBALS['wpdb']->postmeta, '/' ) . '`?\s+WHERE meta_id IN\s*\(\s*' . $hk_fs_meta_id . '\s*\)/i', $q ) );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k47, 'a0000000-0000-4000-b000-000000000085' );
+$hk_fs_restore();
+$hk_fs_e = $hk_fs_result_of( $hk_fs_r, $hk_fs_k47['K47'] );
+wp_cache_delete( $hk_fs_k47_id, 'post_meta' );
+hk_fs_test_check( 'construction clear fails: product error, value and marker kept', 'error' === ( $hk_fs_e['result'] ?? '' ) && str_starts_with( (string) ( $hk_fs_e['error'] ?? '' ), 'construction_clear_failed:' ) && 'Oak' === $hk_fs_construction( $hk_fs_k47_id, 'casket' ) && 'catalogue' === $hk_fs_source( $hk_fs_k47_id, 'casket' ), [ $hk_fs_e, $hk_fs_construction( $hk_fs_k47_id, 'casket' ), $hk_fs_source( $hk_fs_k47_id, 'casket' ) ] );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k47, 'a0000000-0000-4000-b000-000000000086' );
+hk_fs_test_check( 'retry (unlocked, still left out): cleared', 'updated' === ( $hk_fs_result_of( $hk_fs_r, $hk_fs_k47['K47'] )['result'] ?? '' ) && '' === $hk_fs_construction( $hk_fs_k47_id, 'casket' ) && '' === $hk_fs_source( $hk_fs_k47_id, 'casket' ) );
+
+// 3. A rename WordPress reports as done but didn't store: caught by reading the term back.
+$hk_fs_k48 = [ 'K48' => $hk_fs_rc8_product( 48, 'casket', [ 'master_id' => hk_fs_test_cid( 44 ), 'name' => 'Before Rename', 'sort_order' => 10 ], [] ) ];
+hk_fs_test_sync( $hk_fs_k48, 'a0000000-0000-4000-b000-000000000087' );
+$hk_fs_k48_id = hk_fs_test_post_id_for( $hk_fs_k48['K48'] );
+$hk_fs_purged();
+$hk_fs_k48['K48']['category']['name'] = 'After Rename';
+$hk_fs_ids_back = null;
+$hk_fs_spy      = static function ( $term_id ) use ( &$hk_fs_ids_back ) {
+	$hk_fs_ids_back = $term_id;
+};
+add_action( 'edited_term', $hk_fs_spy );
+$hk_fs_restore = $hk_fs_break( static fn( string $q ): bool => (bool) preg_match( '/^\s*UPDATE\s+`?' . preg_quote( $GLOBALS['wpdb']->terms, '/' ) . '`?\s/i', $q ) );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k48, 'a0000000-0000-4000-b000-000000000088' );
+$hk_fs_restore();
+remove_action( 'edited_term', $hk_fs_spy );
+$hk_fs_e = $hk_fs_result_of( $hk_fs_r, $hk_fs_k48['K48'] );
+hk_fs_test_check( 'rename "returned IDs but the name is unchanged": category_rename_failed', null !== $hk_fs_ids_back && 'error' === ( $hk_fs_e['result'] ?? '' ) && str_starts_with( (string) ( $hk_fs_e['error'] ?? '' ), 'category_rename_failed: category "After Rename" could not be renamed: the new name was not saved' ) && [ 'Before Rename' ] === $hk_fs_category_of( $hk_fs_k48_id ), [ $hk_fs_ids_back, $hk_fs_e, $hk_fs_category_of( $hk_fs_k48_id ) ] );
+// 5. The product errored, but caches are still purged for it.
+hk_fs_test_check( 'a product that errors part-way is still purged', in_array( $hk_fs_k48_id, $hk_fs_purged(), true ) );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k48, 'a0000000-0000-4000-b000-000000000089' );
+hk_fs_test_check( 'retry: updated, renamed', 'updated' === ( $hk_fs_result_of( $hk_fs_r, $hk_fs_k48['K48'] )['result'] ?? '' ) && [ 'After Rename' ] === $hk_fs_category_of( $hk_fs_k48_id ) );
+$hk_fs_purged(); // the retry's own purge
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k48, 'a0000000-0000-4000-b000-000000000090' );
+hk_fs_test_check( 'replay: unchanged, and an unchanged product is not purged', 'unchanged' === ( $hk_fs_result_of( $hk_fs_r, $hk_fs_k48['K48'] )['result'] ?? '' ) && ! in_array( $hk_fs_k48_id, $hk_fs_purged(), true ) );
+
+// 4. A term whose master ID stamp doesn't take is not assigned: product error.
+$hk_fs_k49 = [ 'K49' => $hk_fs_rc8_product( 49, 'casket', null, [] ) ];
+hk_fs_test_sync( $hk_fs_k49, 'a0000000-0000-4000-b000-000000000091' );
+$hk_fs_k49_id = hk_fs_test_post_id_for( $hk_fs_k49['K49'] );
+$hk_fs_k49['K49']['category'] = [ 'master_id' => hk_fs_test_cid( 45 ), 'name' => 'Stamp Fails', 'sort_order' => 10 ];
+$hk_fs_terms_before = (int) wp_count_terms( [ 'taxonomy' => 'hk_fs_casket_category', 'hide_empty' => false ] );
+$hk_fs_restore = $hk_fs_break( static fn( string $q ): bool => (bool) preg_match( '/^\s*INSERT INTO\s+`?' . preg_quote( $GLOBALS['wpdb']->termmeta, '/' ) . '`?\s.*_hk_fs_master_category_id/is', $q ) );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k49, 'a0000000-0000-4000-b000-000000000092' );
+$hk_fs_restore();
+$hk_fs_e = $hk_fs_result_of( $hk_fs_r, $hk_fs_k49['K49'] );
+hk_fs_test_check( 'stamp fails: product error, the unstamped term not assigned', 'error' === ( $hk_fs_e['result'] ?? '' ) && str_starts_with( (string) ( $hk_fs_e['error'] ?? '' ), 'category_stamp_failed: category "Stamp Fails" could not be linked to the catalogue' ) && [] === $hk_fs_category_of( $hk_fs_k49_id ), [ $hk_fs_e, $hk_fs_category_of( $hk_fs_k49_id ) ] );
+hk_fs_test_check( 'and purged (a term was created)', in_array( $hk_fs_k49_id, $hk_fs_purged(), true ) );
+$hk_fs_r = hk_fs_test_sync( $hk_fs_k49, 'a0000000-0000-4000-b000-000000000093' );
+$hk_fs_k49_terms = wp_get_object_terms( $hk_fs_k49_id, 'hk_fs_casket_category' );
+hk_fs_test_check( 'retry: the term created last time is adopted and stamped, no duplicate', 'updated' === ( $hk_fs_result_of( $hk_fs_r, $hk_fs_k49['K49'] )['result'] ?? '' ) && 1 === count( $hk_fs_k49_terms ) && hk_fs_test_cid( 45 ) === get_term_meta( $hk_fs_k49_terms[0]->term_id, '_hk_fs_master_category_id', true ) && $hk_fs_terms_before + 1 === (int) wp_count_terms( [ 'taxonomy' => 'hk_fs_casket_category', 'hide_empty' => false ] ) );
+hk_fs_test_check( 'no internal fields in /sync results', ! array_key_exists( '_purge', $hk_fs_result_of( $hk_fs_r, $hk_fs_k49['K49'] ) ) );
+hk_fs_test_flush_purges();
+
 // ── 14. Uninstall ───────────────────────────────────────────────────────────
 
 hk_fs_test_section( '14. uninstall.php removes catalogue options, keeps post data' );

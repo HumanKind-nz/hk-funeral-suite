@@ -794,7 +794,13 @@ function rest_sync( \WP_REST_Request $request ) {
 			$payload_ids[ $type ][] = $master_id;
 		}
 
-		$result    = reconcile_product( $product, $type, $master_id, $image_budget );
+		$result = reconcile_product( $product, $type, $master_id, $image_budget );
+
+		// Purge for any product whose site data may have changed, whatever
+		// its result: a product that errors part-way (a category it
+		// couldn't fully write, say) can still have changed what grids show.
+		$purge = in_array( $result['result'], [ 'created', 'updated' ], true ) || ! empty( $result['_purge'] );
+		unset( $result['_purge'] );
 		$results[] = $result;
 
 		if ( 'error' === $result['result'] ) {
@@ -813,7 +819,7 @@ function rest_sync( \WP_REST_Request $request ) {
 			}
 		}
 
-		if ( in_array( $result['result'], [ 'created', 'updated' ], true ) && ! empty( $result['post_id'] ) ) {
+		if ( $purge && ! empty( $result['post_id'] ) ) {
 			\HKFuneralSuite\Hooks\optimised_cache_purge( (int) $result['post_id'], 'catalogue-sync' );
 		}
 	}
@@ -1074,8 +1080,9 @@ function reconcile_product( array $product, string $type, string $master_id, arr
 	// or sent empty, is treated as "none": the catalogue drops a blank
 	// attribute rather than sending "". See sync_owned_attribute() for
 	// when that clears the site's value.
-	$attributes = is_array( $product['attributes'] ?? null ) ? $product['attributes'] : [];
-	$incoming   = [];
+	$write_errors = [];
+	$attributes   = is_array( $product['attributes'] ?? null ) ? $product['attributes'] : [];
+	$incoming     = [];
 	foreach ( $attributes as $key => $value ) {
 		$incoming[ sanitize_key( (string) $key ) ] = is_scalar( $value ) ? (string) $value : '';
 	}
@@ -1092,8 +1099,12 @@ function reconcile_product( array $product, string $type, string $master_id, arr
 		$value = sanitize_text_field( $value );
 
 		if ( in_array( $key, get_catalogue_owned_attributes(), true ) ) {
-			if ( sync_owned_attribute( $post_id, $type, $key, $value ) ) {
+			$attribute_error = '';
+			if ( sync_owned_attribute( $post_id, $type, $key, $value, $attribute_error ) ) {
 				$changed = true;
+			}
+			if ( '' !== $attribute_error ) {
+				$write_errors[] = $attribute_error;
 			}
 			continue;
 		}
@@ -1111,6 +1122,9 @@ function reconcile_product( array $product, string $type, string $master_id, arr
 	$category_error = '';
 	if ( sync_category( $post_id, $type, $product['category'] ?? null, $category_error ) ) {
 		$changed = true;
+	}
+	if ( '' !== $category_error ) {
+		$write_errors[] = $category_error;
 	}
 
 	// Images, version-diffed so steady-state publishes re-download nothing,
@@ -1138,9 +1152,13 @@ function reconcile_product( array $product, string $type, string $master_id, arr
 		$result['result'] = $changed ? 'updated' : 'unchanged';
 	}
 
-	if ( '' !== $category_error ) {
+	// A write that didn't take fails the product, after everything else
+	// was tried. Site data may still have changed (a partial category
+	// write, say), so the caller purges caches for it either way.
+	$result['_purge'] = $changed || [] !== $write_errors;
+	if ( $write_errors ) {
 		$result['result'] = 'error';
-		$result['error']  = $category_error;
+		$result['error']  = implode( '; ', $write_errors );
 	}
 
 	return $result;
@@ -1179,13 +1197,20 @@ function catalogue_writing( ?bool $set = null ): bool {
 /**
  * Sync one catalogue-owned attribute (see get_catalogue_owned_attributes()).
  *
- * @param int    $post_id Post ID.
- * @param string $type    Catalogue type.
- * @param string $key     Attribute key.
- * @param string $value   Sanitised value from the payload, '' for none.
+ * Ownership changes only when the sync actually writes: a site value that
+ * already matches the catalogue's stays the site's. Every write is read
+ * back from the database before the marker changes, and a write that
+ * didn't take sets $error, which fails the product.
+ *
+ * @param int         $post_id Post ID.
+ * @param string      $type    Catalogue type.
+ * @param string      $key     Attribute key.
+ * @param string      $value   Sanitised value from the payload, '' for none.
+ * @param string|null $error   Set to why the write failed, '' when it didn't.
  * @return bool Whether the visible value changed.
  */
-function sync_owned_attribute( int $post_id, string $type, string $key, string $value ): bool {
+function sync_owned_attribute( int $post_id, string $type, string $key, string $value, ?string &$error = null ): bool {
+	$error      = '';
 	$meta_key   = "_hk_fs_{$type}_{$key}";
 	$source_key = "{$meta_key}_source";
 	$current    = (string) get_post_meta( $post_id, $meta_key, true );
@@ -1197,29 +1222,58 @@ function sync_owned_attribute( int $post_id, string $type, string $key, string $
 			if ( ! $from_us && ! in_array( $type, get_locked_types(), true ) ) {
 				return false; // Entered on the site: not the catalogue's to clear.
 			}
-			delete_post_meta( $post_id, $meta_key );
+			if ( '' !== $current || metadata_exists( 'post', $post_id, $meta_key ) ) {
+				delete_post_meta( $post_id, $meta_key );
+				if ( '' !== stored_post_meta( $post_id, $meta_key ) ) {
+					$error = sprintf( '%s_clear_failed: the product\'s %s could not be removed', $key, $key );
+					return false; // The marker stays, so a retry clears it.
+				}
+			}
 			delete_post_meta( $post_id, $source_key );
 			return '' !== $current;
 		}
 
-		$changed = false;
-		if ( $current !== $value ) {
-			update_post_meta( $post_id, $meta_key, wp_slash( $value ) );
-			$changed = true;
+		if ( $current === $value ) {
+			return false; // Already this value: ownership stays as it is.
+		}
+
+		update_post_meta( $post_id, $meta_key, wp_slash( $value ) );
+		if ( stored_post_meta( $post_id, $meta_key ) !== $value ) {
+			$error = sprintf( '%s_write_failed: the product\'s %s could not be saved', $key, $key );
+			return false; // Ownership unchanged: the old value is still there.
 		}
 		if ( ! $from_us ) {
 			update_post_meta( $post_id, $source_key, 'catalogue' );
+			if ( 'catalogue' !== stored_post_meta( $post_id, $source_key ) ) {
+				$error = sprintf( '%s_write_failed: the product\'s %s was saved but not marked as the catalogue\'s', $key, $key );
+			}
 		}
-		return $changed;
+		return true;
 	} finally {
 		catalogue_writing( false );
 	}
 }
 
 /**
+ * A post meta value read from the database, not the object cache: a
+ * failed write can leave the cache holding the value that was meant to
+ * be stored.
+ *
+ * @param int    $post_id  Post ID.
+ * @param string $meta_key Meta key.
+ * @return string
+ */
+function stored_post_meta( int $post_id, string $meta_key ): string {
+	wp_cache_delete( $post_id, 'post_meta' );
+	return (string) get_post_meta( $post_id, $meta_key, true );
+}
+
+/**
  * A catalogue-owned attribute written anywhere but the sync (the editor,
  * the REST API, an import) belongs to the site from then on: drop the
  * catalogue marker, so leaving it out of a payload no longer clears it.
+ * WordPress skips a meta write that doesn't change the value, so saving
+ * the value that's already stored leaves ownership as it was.
  *
  * @param int|int[] $meta_id   Meta ID(s).
  * @param int       $object_id Post ID.
@@ -1476,6 +1530,12 @@ function sync_category( int $post_id, string $type, $category, ?string &$error =
 			$term_id = $inserted;
 		}
 		update_term_meta( $term_id, '_hk_fs_master_category_id', $master_id );
+		wp_cache_delete( $term_id, 'term_meta' );
+		if ( get_term_meta( $term_id, '_hk_fs_master_category_id', true ) !== $master_id ) {
+			// Unstamped, a later publish would fall back to name matching.
+			$error = sprintf( 'category_stamp_failed: category "%s" could not be linked to the catalogue', $name );
+			return true; // A new or renamed term may already be on the site.
+		}
 		$changed = true;
 	}
 
@@ -1525,7 +1585,18 @@ function rename_term_if_needed( \WP_Term $term, string $name, string $taxonomy )
 		return false;
 	}
 	$updated = wp_update_term( (int) $term->term_id, $taxonomy, wp_slash( [ 'name' => $name ] ) );
-	return is_wp_error( $updated ) ? $updated : true;
+	if ( is_wp_error( $updated ) ) {
+		return $updated;
+	}
+
+	// wp_update_term() returns the IDs even when its database update
+	// failed, so check the name that was stored.
+	clean_term_cache( (int) $term->term_id, $taxonomy );
+	$after = get_term( (int) $term->term_id, $taxonomy );
+	if ( ! $after instanceof \WP_Term || decode_text( db_term_name( $name, (int) $term->term_id, $taxonomy ) ) !== decode_text( $after->name ) ) {
+		return new \WP_Error( 'rename_not_stored', 'the new name was not saved' );
+	}
+	return true;
 }
 
 /**
